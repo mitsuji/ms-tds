@@ -8,6 +8,9 @@
 - New constructors in `TypeInfo`, `TokenStream` and `ClientMessage`.
 - `Login7` has a new field (`l7FeatureExt`).
 
+### Other
+- `Money` is a number (`Eq`, `Ord`, `Num`, `Fractional`, `Real`, `RealFrac`).
+
 ### Streaming
 - `getPacket`, `TokenParserState`, `tokenParserState`, `getTokenStream`: read
   a response packet by packet and token by token.
