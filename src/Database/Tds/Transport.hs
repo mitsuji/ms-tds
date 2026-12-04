@@ -13,6 +13,7 @@ module Database.Tds.Transport ( contextNew
                               , contextNewWith
                               , contextNewStrict
                               , clientParamsValidating
+                              , clientParamsValidatingWithCA
                               , clientParamsTrustServerCertificate
                               , recvExactly
                               , newWrappedBackend
@@ -35,6 +36,8 @@ import qualified Network.TLS as TLS
 import Network.TLS (ClientParams(..), Supported(..), Shared(..), ValidationCache(..), ValidationCacheResult(..))
 import Network.TLS.Extra.Cipher (ciphersuite_default)
 import System.X509 (getSystemCertificateStore)
+import Data.X509.CertificateStore (makeCertificateStore)
+import Data.X509.File (readSignedObject)
 #if !MIN_VERSION_tls(2,0,0)
 import Data.Default.Class (def)
 #endif
@@ -84,6 +87,15 @@ clientParamsValidating host mCertHost = do
            , clientSupported = supported
            , clientShared = (clientShared p) { sharedCAStore = store }
            }
+
+-- | Like 'clientParamsValidating', but also trusts the CA certificates in the
+-- given PEM files (e.g. a private CA).
+clientParamsValidatingWithCA :: [FilePath] -> String -> Maybe String -> IO ClientParams
+clientParamsValidatingWithCA files host mCertHost = do
+  p <- clientParamsValidating host mCertHost
+  extra <- makeCertificateStore . concat <$> mapM readSignedObject files
+  let shared = clientShared p
+  return p { clientShared = shared { sharedCAStore = sharedCAStore shared <> extra } }
 
 -- | Client parameters that accept any server certificate
 -- (@TrustServerCertificate=true@). The connection is encrypted but is not
