@@ -7,7 +7,16 @@
 
 module Database.Tds.Message.Client ( Login7
                                    , tdsVersion
+                                   , tdsVersion71
+                                   , tdsVersion72
+                                   , tdsVersion73A
+                                   , tdsVersion73B
+                                   , tdsVersion74
                                    , defaultLogin7
+                                   , l7TdsVersion
+                                   , l7FeatureExt
+                                   , FeatureExt (..)
+                                   , FedAuthLibrary (..)
                                    , l7PacketSize
                                    , l7ClientProgVer
                                    , l7ConnectionID
@@ -40,7 +49,12 @@ module Database.Tds.Message.Client ( Login7
                                    , RpcReqBatchParam (..)
                                    , ParamName (..)
                                    , StatusFlag (..)
-                                   
+
+                                   , AllHeaders (..)
+                                   , StreamHeader (..)
+                                   , transactionHeaders
+                                   , putAllHeaders
+                                   , putRpcRequest72
                                    ) where
 
 import Data.Monoid(mempty)
@@ -61,6 +75,7 @@ import qualified Data.Binary.Get as Get
 import Data.Bits ((.&.),(.|.),xor,shift)
 
 import Control.Monad (foldM,foldM_)
+import Data.List (intersperse)
 
 import Database.Tds.Message.Prelogin
 import Database.Tds.Message.DataStream
@@ -90,12 +105,58 @@ data Login7 = Login7 { l7TdsVersion :: !Word32
                      , l7UserName :: !T.Text
                      , l7Password :: !T.Text
                      , l7Database :: !T.Text
+                     , l7FeatureExt :: ![FeatureExt] -- ^ TDS 7.4 or later
                      }
             deriving (Show)
 
 
+-- | [\[MS-TDS\] 2.2.6.4 LOGIN7 FeatureExt](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/773a62b6-ee89-4c02-9e5e-344882630aac)
+data FeatureExt = -- | FEDAUTH (0x02)
+                  FeatureExtFedAuth !FedAuthLibrary !Bool -- ^ library, fFedAuthEcho (FEDAUTHREQUIRED in the PRELOGIN response)
+                  -- | Any other feature: FeatureId and FeatureData
+                | FeatureExtRaw !Word8 !B.ByteString
+                deriving (Show)
+
+data FedAuthLibrary = -- | The client has acquired the token (UTF-16LE JWT) and an optional nonce (32 bytes)
+                      FedAuthSecurityToken !B.ByteString !(Maybe B.ByteString)
+                      -- | MSAL / ADAL workflow (the server sends FEDAUTHINFO)
+                    | FedAuthMSAL !Word8
+                    deriving (Show)
+
+putFeatureExt :: FeatureExt -> Put
+putFeatureExt fe = do
+  let (fid, dat) = case fe of
+        FeatureExtRaw i d -> (i, d)
+        FeatureExtFedAuth lib echo ->
+          let echoBit = if echo then 0x01 else 0x00
+          in (0x02, LB.toStrict $ Put.runPut $ case lib of
+                FedAuthSecurityToken token mnonce -> do
+                  Put.putWord8 $ (0x01 `shift` 1) .|. echoBit
+                  Put.putWord32le $ fromIntegral $ B.length token
+                  Put.putByteString token
+                  mapM_ Put.putByteString mnonce
+                FedAuthMSAL workflow -> do
+                  Put.putWord8 $ (0x02 `shift` 1) .|. echoBit
+                  Put.putWord8 workflow)
+  Put.putWord8 fid
+  Put.putWord32le $ fromIntegral $ B.length dat
+  Put.putByteString dat
+
+featureExtBytes :: [FeatureExt] -> B.ByteString
+featureExtBytes [] = mempty
+featureExtBytes fes = LB.toStrict $ Put.runPut $ mapM_ putFeatureExt fes >> Put.putWord8 0xff
+
+
+-- | The TDS version 'defaultLogin7' requests (7.1)
 tdsVersion :: Word32
-tdsVersion = 0x71000001
+tdsVersion = tdsVersion71
+
+tdsVersion71, tdsVersion72, tdsVersion73A, tdsVersion73B, tdsVersion74 :: Word32
+tdsVersion71  = 0x71000001 -- ^ SQL Server 2000 SP1
+tdsVersion72  = 0x72090002 -- ^ SQL Server 2005
+tdsVersion73A = 0x730A0003 -- ^ SQL Server 2008
+tdsVersion73B = 0x730B0003 -- ^ SQL Server 2008 R2
+tdsVersion74  = 0x74000004 -- ^ SQL Server 2012 or later, Azure SQL
 -- [MEMO]
 -- tds70Version = 0x70000000
 -- tds71Version = 0x71000001
@@ -125,95 +186,19 @@ defaultLogin7 = Login7 { l7TdsVersion = tdsVersion
                          , l7UserName = mempty
                          , l7Password = mempty
                          , l7Database = mempty
+                         , l7FeatureExt = []
                          }
 
 
-login7Bytes1 :: Login7 -> [B.ByteString]
-login7Bytes1 x =
-  let
-    clientHostName  = T.encodeUtf16LE $ l7ClientHostName x
-    userName        = T.encodeUtf16LE $ l7UserName x
-    password        = cryptPassword $ T.encodeUtf16LE $ l7Password x
-    appName         = T.encodeUtf16LE $ l7AppName x
-    serverName      = T.encodeUtf16LE $ l7ServerName x
-    unused          = mempty
-    libraryName     = T.encodeUtf16LE $ l7CltIntName x
-    language        = T.encodeUtf16LE $ l7Language x
-    database        = T.encodeUtf16LE $ l7Database x
-
-  in [ clientHostName
-     , userName
-     , password
-     , appName
-     , serverName
-     , unused
-     , libraryName
-     , language
-     , database
-     ]
-  where
-    cryptPassword :: B.ByteString -> B.ByteString
-    cryptPassword bs =
-      let
-        bs' = B.unpack bs
-      in B.pack $ map (\x -> (shift x 4 .|. shift x (-4)) `xor` 0xa5) bs'
-         
-
-login7Bytes2 :: Login7 -> [B.ByteString]
-login7Bytes2 x =
-  let
-    sspi            = mempty
-    atachDBFile     = mempty
---    changePassword  = mempty -- TDS 7.2
-  in [ sspi
-     , atachDBFile
---     , changePassword -- TDS 7.2
-     ]
-
-
-login7HeaderLength :: Int
-login7HeaderLength =
-  let
-    hLen = 4 -- payload length
-         + 4 -- TDS Version
-         + 4 -- packet size
-         + 4 -- client program version
-         + 4 -- client pid
-         + 4 -- connection id
-         + 1 -- flag1
-         + 1 -- flag2
-         + 1 -- SQL type
-         + 1 -- flag3
-         + 4 -- time zone
-         + 4 -- collation
-         + 4 -- idx client hostname 
-         + 4 -- idx username
-         + 4 -- idx password
-         + 4 -- idx app name
-         + 4 -- idx server name
-         + 4 -- idx unused
-         + 4 -- idx library name
-         + 4 -- idx language
-         + 4 -- idx database
-         + 6 -- client mac addr
-         + 4 -- idx SSPI
-         + 4 -- idx AtachDBFile
---         + 4 -- idx ChangePassword -- TDS 7.2 
---         + 4 -- SSPI_long          -- TDS 7.2
-  in hLen
-
-
-login7Length :: Login7 -> Int
-login7Length x =
-  let
-    bLen = (sum $ map B.length $ login7Bytes1 x) + (sum $ map B.length $ login7Bytes2 x)
-  in login7HeaderLength + bLen
-
-
--- https://msdn.microsoft.com/en-us/library/dd304019.aspx
+-- | [MS-TDS 2.2.6.4] LOGIN7
+--
+-- TDS 7.2 adds ibChangePassword / cchChangePassword and cbSSPILong to the
+-- fixed part. With FeatureExt (TDS 7.4), the "unused" offset (ibExtension)
+-- points to a DWORD holding the offset of the FeatureExt block, and
+-- fExtension (OptionFlags3 0x10) is set.
 putLogin7 :: Login7 -> Put
 putLogin7 x = do
-  Put.putWord32le $ fromIntegral plLen  -- payload length
+  Put.putWord32le $ fromIntegral totalLen  -- payload length
   Put.putWord32le $ l7TdsVersion x
   Put.putWord32le $ l7PacketSize x    -- packet size
   Put.putWord32le $ l7ClientProgVer x -- client program version
@@ -222,33 +207,66 @@ putLogin7 x = do
   Put.putWord8 $ l7OptionFlags1 x     -- flag1
   Put.putWord8 $ l7OptionFlags2 x     -- flag2
   Put.putWord8 $ l7TypeFlags x        -- sql type
-  Put.putWord8 $ l7OptionFlags3 x     -- flag3
+  Put.putWord8 $ optionFlags3         -- flag3
   Put.putInt32le $ l7TimeZone x       -- tz
   Put.putWord32be $ l7Collation x     -- collation
 
-  offs <- foldM putIndex plHLen bytes1  -- index 1st-half
-  Put.putByteString $ B.take 6 $ l7ClientMacAddr x <> B.replicate 6 0 -- mac address (6 bytes)
-  foldM_ putIndex offs bytes2           -- index 2nd-half
-  
---    Put.putWord32le 0 -- SSPI long  -- TDS 7.2
+  -- offsets and lengths (in characters, in bytes for ibExtension)
+  mapM_ (\(o,l) -> Put.putWord16le (fromIntegral o) >> Put.putWord16le (fromIntegral l)) $ take 9 offsLens
+  Put.putByteString $ B.take 6 $ l7ClientMacAddr x <> B.replicate 6 0 -- mac address
+  mapM_ (\(o,l) -> Put.putWord16le (fromIntegral o) >> Put.putWord16le (fromIntegral l)) $ drop 9 offsLens
+  if tds72
+    then Put.putWord32le 0 -- cbSSPILong
+    else return ()
 
-  mapM_ Put.putByteString $ bytes1
-  mapM_ Put.putByteString $ bytes2
+  mapM_ Put.putByteString fields
+  Put.putByteString featureExt
 
     where
-      putIndex :: Int -> B.ByteString -> Put.PutM Int
-      putIndex offs bs = do
-        let
-          len = B.length bs
-        Put.putWord16le $ fromIntegral offs
-        Put.putWord16le $ fromIntegral $ len `div` 2
-        return $ offs+len
+      tds72 = l7TdsVersion x >= 0x72000000
+      featureExt = featureExtBytes $ l7FeatureExt x
+      hasExt = not (B.null featureExt)
 
-      plLen  = login7Length x
-      plHLen = login7HeaderLength
-      bytes1 = login7Bytes1 x
-      bytes2 = login7Bytes2 x
-          
+      optionFlags3 = if hasExt then l7OptionFlags3 x .|. 0x10 else l7OptionFlags3 x
+
+      headerLen = 86 + (if tds72 then 4 + 4 else 0) -- + ibChangePassword/cchChangePassword + cbSSPILong
+
+      cryptPassword :: B.ByteString -> B.ByteString
+      cryptPassword = B.map (\c -> (shift c 4 .|. shift c (-4)) `xor` 0xa5)
+
+      enc = T.encodeUtf16LE
+
+      -- (data, length in the fixed part)
+      fieldsWithLen :: [(B.ByteString, Int)]
+      fieldsWithLen =
+        let chars bs = (bs, B.length bs `div` 2)
+            extension = if hasExt then (B.replicate 4 0, 4) else (mempty, 0) -- placeholder, see below
+        in [ chars $ enc $ l7ClientHostName x
+           , chars $ enc $ l7UserName x
+           , chars $ cryptPassword $ enc $ l7Password x
+           , chars $ enc $ l7AppName x
+           , chars $ enc $ l7ServerName x
+           , extension
+           , chars $ enc $ l7CltIntName x
+           , chars $ enc $ l7Language x
+           , chars $ enc $ l7Database x
+           , (mempty, 0) -- SSPI
+           , chars mempty -- AtchDBFile
+           ] <> (if tds72 then [chars mempty] else []) -- ChangePassword
+
+      offsLens :: [(Int, Int)]
+      offsLens = snd $ foldl (\(o, acc) (bs, l) -> (o + B.length bs, acc <> [(o, l)])) (headerLen, []) fieldsWithLen
+
+      fieldsEnd = headerLen + sum (map (B.length . fst) fieldsWithLen)
+
+      -- the extension DWORD holds the offset of the FeatureExt block
+      fields = map (\(i, (bs, _)) -> if i == (5 :: Int) && hasExt
+                                      then LB.toStrict $ Put.runPut $ Put.putWord32le $ fromIntegral fieldsEnd
+                                      else bs)
+               $ zip [0..] fieldsWithLen
+
+      totalLen = fieldsEnd + B.length featureExt
+
 
 getLogin7 :: Get Login7
 getLogin7 = undefined -- [TODO] implement get function
@@ -331,8 +349,13 @@ putRpcReqBatchParam (RpcReqBatchParam pn sf ti val) = do
   return ()
 
 
+-- | TDS 7.1 encoding (each batch followed by 0x80)
 putRpcRequest :: RpcRequest -> Put
 putRpcRequest (RpcRequest bts) = mapM_ (\bt -> putRpcReqBatch bt >> Put.putWord8 0x80) bts -- [MEMO] split by 0x80
+
+-- | TDS 7.2 or later: batches separated by 0xff (BatchFlag), no trailing separator
+putRpcRequest72 :: RpcRequest -> Put
+putRpcRequest72 (RpcRequest bts) = sequence_ $ intersperse (Put.putWord8 0xff) $ map putRpcReqBatch bts
 
 getRpcRequest :: Get RpcRequest
 getRpcRequest = undefined -- [TODO] implement get function
@@ -344,3 +367,36 @@ instance Binary RpcRequest where
 
 
 
+
+
+
+
+-- | [\[MS-TDS\] 2.2.5.3 ALL_HEADERS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/e17e54ae-0fac-48b7-b8a8-c267b2a5f8f8)
+-- Required before SQLBatch and RPC requests since TDS 7.2.
+newtype AllHeaders = AllHeaders [StreamHeader]
+                   deriving (Show)
+
+data StreamHeader = -- | Transaction descriptor (from ENVCHANGE BeginTransaction, 0 outside a transaction) and outstanding request count
+                    SHTransactionDescriptor !Word64 !Word32
+                    -- | Any other header: type and data
+                  | SHRaw !Word16 !B.ByteString
+                  deriving (Show)
+
+transactionHeaders :: Word64 -> AllHeaders
+transactionHeaders desc = AllHeaders [SHTransactionDescriptor desc 1]
+
+putAllHeaders :: AllHeaders -> Put
+putAllHeaders (AllHeaders hs) = do
+  let bss = map headerBytes hs
+  Put.putWord32le $ fromIntegral $ 4 + sum (map B.length bss)
+  mapM_ Put.putByteString bss
+  where
+    headerBytes :: StreamHeader -> B.ByteString
+    headerBytes h =
+      let (ty, dat) = case h of
+            SHTransactionDescriptor d c -> (0x0002, LB.toStrict $ Put.runPut $ Put.putWord64le d >> Put.putWord32le c)
+            SHRaw t d -> (t, d)
+      in LB.toStrict $ Put.runPut $ do
+           Put.putWord32le $ fromIntegral $ 4 + 2 + B.length dat
+           Put.putWord16le ty
+           Put.putByteString dat

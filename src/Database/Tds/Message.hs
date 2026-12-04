@@ -6,7 +6,16 @@ module Database.Tds.Message ( -- * Client Message
                             -- ** Login
                             , Login7
                             , tdsVersion
+                            , tdsVersion71
+                            , tdsVersion72
+                            , tdsVersion73A
+                            , tdsVersion73B
+                            , tdsVersion74
                             , defaultLogin7
+                            , l7TdsVersion
+                            , l7FeatureExt
+                            , FeatureExt (..)
+                            , FedAuthLibrary (..)
                             , l7PacketSize
                             , l7ClientProgVer
                             , l7ConnectionID
@@ -41,14 +50,21 @@ module Database.Tds.Message ( -- * Client Message
                             , RpcReqBatchParam (..)
                             , ParamName (..)
                             , StatusFlag (..)
+
+                            , AllHeaders (..)
+                            , StreamHeader (..)
+                            , transactionHeaders
                             
                             -- * Server Message
                             , ServerMessage (..)
                             , getServerMessage
                             , putServerMessage
+                            , getServerTokenStreams
                             
                             , TokenStreams (..)
                             , TokenStream (..)
+                            , getTokenStreamsWith
+                            , routingInfo
                             
                             -- ** AltMetaData
                             , AltMetaData (..)
@@ -120,6 +136,9 @@ module Database.Tds.Message ( -- * Client Message
                             , TypeInfo (..)
                             , RawBytes (..)
                             , Data (..)
+                            , XmlSchema
+                            , isPLP
+                            , unwrapVariant
 
                             , Null (..)
                             
@@ -149,6 +168,7 @@ module Database.Tds.Message ( -- * Client Message
 
 import Control.Applicative((<$>))
 
+import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as LB
 import qualified Data.ByteString.Builder as BB
 
@@ -217,6 +237,12 @@ data ClientMessage = CMPrelogin !Prelogin
                    | CMLogin7 !Login7
                    | CMSqlBatch !SqlBatch
                    | CMRpcRequest !RpcRequest
+                   -- | SQLBatch with ALL_HEADERS (TDS 7.2 or later)
+                   | CMSqlBatchH !AllHeaders !SqlBatch
+                   -- | RPC request with ALL_HEADERS (TDS 7.2 or later)
+                   | CMRpcRequestH !AllHeaders !RpcRequest
+                   -- | FEDAUTH_TOKEN (TDS 7.4): the token (UTF-16LE) and an optional nonce
+                   | CMFedAuthToken !B.ByteString !(Maybe B.ByteString)
                    deriving (Show)
 
 putClientMessage :: Word32 -> ClientMessage -> Put
@@ -226,6 +252,14 @@ putClientMessage ps x =
         CMLogin7     l7 -> (0x10,encode l7)
         CMSqlBatch   b  -> (0x01,encode b)
         CMRpcRequest r  -> (0x03,encode r)
+        CMSqlBatchH h b -> (0x01,Put.runPut (putAllHeaders h) <> encode b)
+        CMRpcRequestH h r -> (0x03,Put.runPut (putAllHeaders h >> putRpcRequest72 r))
+        CMFedAuthToken token mnonce -> (0x08, Put.runPut $ do
+          let tlen = fromIntegral $ B.length token :: Word32
+          Put.putWord32le $ 4 + tlen + maybe 0 (fromIntegral . B.length) mnonce
+          Put.putWord32le tlen
+          Put.putByteString token
+          mapM_ Put.putByteString mnonce)
   in putMessage ps pt bs
 
 getClientMessage :: Get ClientMessage
@@ -249,6 +283,17 @@ instance ServerMessage TokenStreams
 putServerMessage :: ServerMessage a => Word32 -> a -> Put
 putServerMessage ps x =
   putMessage ps 0x04 $ encode x
+
+-- | Read a server response and parse its token streams with the given TDS
+-- version. Decoding errors are reported as a failure of the 'Get'.
+getServerTokenStreams :: Word32 -> Get TokenStreams
+getServerTokenStreams ver = do
+  (pt,bs) <- getMessage
+  case pt of
+    0x04 -> case Get.runGetOrFail (getTokenStreamsWith ver) bs of
+              Left (_,_,err) -> fail err
+              Right (_,_,x) -> return x
+    _ -> fail "getServerTokenStreams: invalid packet type"
 
 getServerMessage :: ServerMessage a => Get a
 getServerMessage = do

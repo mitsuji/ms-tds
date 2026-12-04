@@ -10,6 +10,9 @@ module Database.Tds.Message.DataStream ( TypeInfo (..)
                                        , getRawBytes
                                        , putRawBytes
                                        , Data (..)
+                                       , XmlSchema
+                                       , isPLP
+                                       , unwrapVariant
                                        ) where
 
 import Data.Monoid((<>))
@@ -30,7 +33,7 @@ import Data.Binary (Put(..),Get(..),Binary(..))
 import qualified Data.Binary.Put as Put
 import qualified Data.Binary.Get as Get
 
-import Data.Time (UTCTime(..))
+import Data.Time (UTCTime(..),Day,TimeOfDay,LocalTime(..),ZonedTime(..),localTimeToUTC,utcToLocalTime,utc,zonedTimeToUTC,utcToZonedTime)
 import Data.UUID.Types (UUID)
 import qualified Data.UUID.Types as UUID
 
@@ -93,7 +96,30 @@ data TypeInfo = TINull       -- 0x1f
               | TIBigBinary !Word16    -- 0xad
               | TIBigVarBinary !Word16 -- 0xa5
               | TIImage !Word32        -- 0x22
+
+              -- TDS 7.2
+              | TIXml !(Maybe XmlSchema) -- 0xf1 (always PLP)
+              | TIUdt !Word16 !T.Text !T.Text !T.Text !T.Text -- 0xf0: max length, db name, schema name, type name, assembly qualified name (always PLP)
+              | TIVariant !Word32        -- 0x62 sql_variant
+
+              -- TDS 7.3
+              | TIDate                   -- 0x28
+              | TITime !Scale            -- 0x29
+              | TIDateTime2 !Scale       -- 0x2a
+              | TIDateTimeOffset !Scale  -- 0x2b
               deriving (Show)
+
+-- | XML schema collection of an xml column: database name, owning schema, collection name.
+type XmlSchema = (T.Text, T.Text, T.Text)
+
+-- | Partially Length-Prefixed: the @(max)@ types, xml and UDT.
+isPLP :: TypeInfo -> Bool
+isPLP (TIBigVarChar 0xffff _) = True
+isPLP (TINVarChar 0xffff _) = True
+isPLP (TIBigVarBinary 0xffff) = True
+isPLP (TIXml _) = True
+isPLP (TIUdt{}) = True
+isPLP _ = False
 
 
 -- https://msdn.microsoft.com/en-us/library/dd358284.aspx
@@ -204,6 +230,24 @@ getTypeInfo = f =<< Get.getWord8
     f 0xa5 = TIBigVarBinary <$> Get.getWord16le
 
     f 0x22 = TIImage <$> Get.getWord32le
+
+    f 0xf1 = do
+      present <- Get.getWord8
+      if present == 0
+        then return $ TIXml Nothing
+        else do db <- getBVarChar
+                owner <- getBVarChar
+                coll <- getUSVarChar
+                return $ TIXml $ Just (db, owner, coll)
+
+    f 0xf0 = TIUdt <$> Get.getWord16le <*> getBVarChar <*> getBVarChar <*> getBVarChar <*> getUSVarChar
+
+    f 0x62 = TIVariant <$> Get.getWord32le
+
+    f 0x28 = return TIDate
+    f 0x29 = TITime <$> Get.getWord8
+    f 0x2a = TIDateTime2 <$> Get.getWord8
+    f 0x2b = TIDateTimeOffset <$> Get.getWord8
 
     f x = fail $ "getTypeInfo: unsupported data type 0x" <> showHex2 x
 
@@ -316,6 +360,48 @@ putTypeInfo (TIImage len) = do
   Put.putWord8 0x22
   Put.putWord32le len
 
+putTypeInfo (TIXml Nothing) = Put.putWord8 0xf1 >> Put.putWord8 0
+putTypeInfo (TIXml (Just (db,owner,coll))) = do
+  Put.putWord8 0xf1
+  Put.putWord8 1
+  putBVarChar db
+  putBVarChar owner
+  putUSVarChar coll
+
+putTypeInfo (TIUdt len db schema name aqn) = do
+  Put.putWord8 0xf0
+  Put.putWord16le len
+  putBVarChar db
+  putBVarChar schema
+  putBVarChar name
+  putUSVarChar aqn
+
+putTypeInfo (TIVariant len) = Put.putWord8 0x62 >> Put.putWord32le len
+
+putTypeInfo TIDate = Put.putWord8 0x28
+putTypeInfo (TITime s) = Put.putWord8 0x29 >> Put.putWord8 s
+putTypeInfo (TIDateTime2 s) = Put.putWord8 0x2a >> Put.putWord8 s
+putTypeInfo (TIDateTimeOffset s) = Put.putWord8 0x2b >> Put.putWord8 s
+
+
+getBVarChar :: Get T.Text
+getBVarChar = Get.getWord8 >>= \len -> T.decodeUtf16LE <$> Get.getByteString ((fromIntegral len :: Int) * 2)
+
+getUSVarChar :: Get T.Text
+getUSVarChar = Get.getWord16le >>= \len -> T.decodeUtf16LE <$> Get.getByteString ((fromIntegral len :: Int) * 2)
+
+putBVarChar :: T.Text -> Put
+putBVarChar t = do
+  let bs = T.encodeUtf16LE t
+  Put.putWord8 $ fromIntegral $ B.length bs `div` 2
+  Put.putByteString bs
+
+putUSVarChar :: T.Text -> Put
+putUSVarChar t = do
+  let bs = T.encodeUtf16LE t
+  Put.putWord16le $ fromIntegral $ B.length bs `div` 2
+  Put.putByteString bs
+
   
 instance Binary TypeInfo where
   put = putTypeInfo
@@ -327,7 +413,8 @@ instance Binary TypeInfo where
 type RawBytes = Maybe LB.ByteString
 
 getRawBytes :: TypeInfo -> Get RawBytes
-getRawBytes = f
+getRawBytes ti | isPLP ti = getPLP
+getRawBytes ti = f ti
   where
 
     get8n :: Get RawBytes
@@ -405,9 +492,48 @@ getRawBytes = f
     f (TIBigVarBinary _) = get16s
     f (TIImage _) = get32s
 
+    f (TIVariant _) = do
+      len <- Get.getWord32le
+      if len == 0
+        then return Nothing
+        else Just <$> (Get.getLazyByteString $ fromIntegral len)
+
+    f TIDate = get8n
+    f (TITime _) = get8n
+    f (TIDateTime2 _) = get8n
+    f (TIDateTimeOffset _) = get8n
+
+    f x = fail $ "getRawBytes: unexpected type " <> show x
+
+
+-- | [\[MS-TDS\] 2.2.5.2.3 Partially Length-prefixed Bytes](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/3f983fde-0509-485a-8c40-a9fa6679a828)
+getPLP :: Get RawBytes
+getPLP = do
+  total <- Get.getWord64le
+  if total == 0xffffffffffffffff
+    then return Nothing
+    else Just . LB.fromChunks <$> chunks
+  where
+    chunks = do
+      len <- Get.getWord32le
+      if len == 0
+        then return []
+        else (:) <$> Get.getByteString (fromIntegral len) <*> chunks
+
+putPLP :: RawBytes -> Put
+putPLP Nothing = Put.putWord64le 0xffffffffffffffff
+putPLP (Just bs) = do
+  Put.putWord64le $ fromIntegral $ LB.length bs
+  mapM_ chunk $ LB.toChunks bs
+  Put.putWord32le 0
+  where
+    chunk c | B.null c = return ()
+            | otherwise = Put.putWord32le (fromIntegral $ B.length c) >> Put.putByteString c
+
 
 putRawBytes :: TypeInfo -> RawBytes -> Put
-putRawBytes = g
+putRawBytes ti rb | isPLP ti = putPLP rb
+putRawBytes ti rb = g ti rb
   where
 
     put8n :: RawBytes -> Put
@@ -495,6 +621,16 @@ putRawBytes = g
     g (TIBigVarBinary _) rb = put16s rb
     g (TIImage _) rb = put32s rb
 
+    g (TIVariant _) Nothing = Put.putWord32le 0
+    g (TIVariant _) (Just bs) = Put.putWord32le (fromIntegral $ LB.length bs) >> Put.putLazyByteString bs
+
+    g TIDate rb = put8n rb
+    g (TITime _) rb = put8n rb
+    g (TIDateTime2 _) rb = put8n rb
+    g (TIDateTimeOffset _) rb = put8n rb
+
+    g x _ = error $ "putRawBytes: unexpected type " <> show x
+
 
 
   
@@ -521,6 +657,7 @@ withValidIntegral tn = f
     f ti@TIIntN2 g = g ti 
     f ti@TIIntN4 g = g ti
     f ti@TIIntN8 g = g ti
+    f ti@TINull g = g ti -- NULL (e.g. a NULL sql_variant) is convertible to Maybe a
     f ti _ = error $ "withValidIntegral: " <> (show ti) <> " is not convertible from/to " <> tn
 
 withValidBool = withValidIntegral "Bool"
@@ -582,6 +719,7 @@ withValidMoney  = f
     f ti@TIMoney8 g = g ti
     f ti@TIMoneyN4 g = g ti
     f ti@TIMoneyN8 g = g ti
+    f ti@TINull g = g ti -- NULL (e.g. a NULL sql_variant) is convertible to Maybe a
     f ti _ = error $ "withValidMoney: " <> (show ti) <> " is not convertible from/to Money"
 
 isMoneyN :: TypeInfo -> Bool
@@ -618,6 +756,9 @@ withValidUTCTime  = f
     f ti@TIDateTime8 g = g ti
     f ti@TIDateTimeN4 g = g ti
     f ti@TIDateTimeN8 g = g ti
+    f ti@(TIDateTime2 _) g = g ti
+    f ti@(TIDateTimeOffset _) g = g ti
+    f ti@TINull g = g ti -- NULL (e.g. a NULL sql_variant) is convertible to Maybe a
     f ti _ = error $ "withValidUTCTime: " <> (show ti) <> " is not convertible from/to UTCTime"
 
 isUTCTimeN :: TypeInfo -> Bool
@@ -626,6 +767,8 @@ isUTCTimeN = f
     f :: TypeInfo -> Bool
     f TIDateTimeN4 = True
     f TIDateTimeN8 = True
+    f (TIDateTime2 _) = True
+    f (TIDateTimeOffset _) = True
     f _ = False
     
 getUTCTime :: TypeInfo -> Get UTCTime
@@ -633,6 +776,8 @@ getUTCTime TIDateTime4 = bytesToUtc4 <$> Get.getWord16le <*> Get.getWord16le
 getUTCTime TIDateTime8 = bytesToUtc8 <$> Get.getInt32le <*> Get.getWord32le
 getUTCTime TIDateTimeN4 = getUTCTime TIDateTime4
 getUTCTime TIDateTimeN8 = getUTCTime TIDateTime8
+getUTCTime (TIDateTime2 s) = localTimeToUTC utc <$> getDateTime2 s
+getUTCTime (TIDateTimeOffset s) = zonedTimeToUTC <$> getDateTimeOffset s
 
 putUTCTime :: TypeInfo -> UTCTime -> Put
 putUTCTime TIDateTime4 time = do
@@ -645,6 +790,8 @@ putUTCTime TIDateTime8 time = do
   Put.putWord32le w3hsec
 putUTCTime TIDateTimeN4 time = putUTCTime TIDateTime4 time
 putUTCTime TIDateTimeN8 time = putUTCTime TIDateTime8 time
+putUTCTime (TIDateTime2 s) time = putDateTime2 s $ utcToLocalTime utc time
+putUTCTime (TIDateTimeOffset s) time = putDateTimeOffset s $ utcToZonedTime utc time
 
 
 
@@ -657,6 +804,7 @@ withValidFloat' tn = f
     f ti@TIFlt8 g = g ti
     f ti@TIFltN4 g = g ti
     f ti@TIFltN8 g = g ti
+    f ti@TINull g = g ti -- NULL (e.g. a NULL sql_variant) is convertible to Maybe a
     f ti _ = error $ "withValidFloat': " <> (show ti) <> " is not convertible from/to " <> tn
 
 withValidFloat = withValidFloat' "Float"
@@ -695,6 +843,7 @@ withValidFixed  = f
     f :: TypeInfo -> (TypeInfo -> a) -> a
     f ti@(TIDecimalN _ _) g = g ti
     f ti@(TINumericN _ _) g = g ti
+    f ti@TINull g = g ti -- NULL (e.g. a NULL sql_variant) is convertible to Maybe a
     f ti _ = error $ "withValidFixed: " <> (show ti) <> " is not convertible from/to Fixed"
 
 -- https://msdn.microsoft.com/en-us/library/ee780893.aspx
@@ -718,6 +867,7 @@ withValidUUID  = f
   where
     f :: TypeInfo -> (TypeInfo -> a) -> a
     f ti@TIGUID g = g ti
+    f ti@TINull g = g ti -- NULL (e.g. a NULL sql_variant) is convertible to Maybe a
     f ti _ = error $ "withValidUUID: " <> (show ti) <> " is not convertible from/to UUID"
 
 getUUID :: TypeInfo -> Get (Maybe UUID)
@@ -749,6 +899,8 @@ withValidByteString  = f
     f ti@(TIBigBinary _) g = g ti
     f ti@(TIBigVarBinary _) g = g ti
     f ti@(TIImage _) g = g ti
+    f ti@(TIUdt{}) g = g ti
+    f ti@TINull g = g ti -- NULL (e.g. a NULL sql_variant) is convertible to Maybe a
     f ti _ = error $ "withValidByteString: " <> (show ti) <> " is not convertible from/to ByteString"
     
 
@@ -761,6 +913,8 @@ withValidText' tn = f
     f ti@(TINChar _ _) g = g ti
     f ti@(TINVarChar _ _) g = g ti
     f ti@(TINText _ _) g = g ti
+    f ti@(TIXml _) g = g ti
+    f ti@TINull g = g ti -- NULL (e.g. a NULL sql_variant) is convertible to Maybe a
     f ti _ = error $ "withValidText: " <> (show ti) <> " is not convertible from/to " <> tn
 
 withValidText = withValidText' "Text"
@@ -959,3 +1113,124 @@ instance Data (Maybe String) where
   toRawBytes ti s = withValidString ti $ \_ -> LT.encodeUtf16LE . LT.pack <$> s
 
 
+
+
+
+-- TDS 7.3 date and time types
+
+withValidDay :: TypeInfo -> (TypeInfo -> a) -> a
+withValidDay ti@TIDate g = g ti
+withValidDay ti@TINull g = g ti
+withValidDay ti _ = error $ "withValidDay: " <> show ti <> " is not convertible from/to Day"
+
+withValidTimeOfDay :: TypeInfo -> (TypeInfo -> a) -> a
+withValidTimeOfDay ti@(TITime _) g = g ti
+withValidTimeOfDay ti@TINull g = g ti
+withValidTimeOfDay ti _ = error $ "withValidTimeOfDay: " <> show ti <> " is not convertible from/to TimeOfDay"
+
+withValidLocalTime :: TypeInfo -> (TypeInfo -> a) -> a
+withValidLocalTime ti@(TIDateTime2 _) g = g ti
+withValidLocalTime ti@TIDateTime4 g = g ti
+withValidLocalTime ti@TIDateTime8 g = g ti
+withValidLocalTime ti@TIDateTimeN4 g = g ti
+withValidLocalTime ti@TIDateTimeN8 g = g ti
+withValidLocalTime ti@TINull g = g ti
+withValidLocalTime ti _ = error $ "withValidLocalTime: " <> show ti <> " is not convertible from/to LocalTime"
+
+withValidZonedTime :: TypeInfo -> (TypeInfo -> a) -> a
+withValidZonedTime ti@(TIDateTimeOffset _) g = g ti
+withValidZonedTime ti@TINull g = g ti
+withValidZonedTime ti _ = error $ "withValidZonedTime: " <> show ti <> " is not convertible from/to ZonedTime"
+
+getLocalTime :: TypeInfo -> Get LocalTime
+getLocalTime (TIDateTime2 s) = getDateTime2 s
+getLocalTime ti = utcToLocalTime utc <$> getUTCTime ti
+
+putLocalTime :: TypeInfo -> LocalTime -> Put
+putLocalTime (TIDateTime2 s) lt = putDateTime2 s lt
+putLocalTime ti lt = putUTCTime ti (localTimeToUTC utc lt)
+
+getZonedTime :: TypeInfo -> Get ZonedTime
+getZonedTime (TIDateTimeOffset s) = getDateTimeOffset s
+getZonedTime ti = error $ "getZonedTime: " <> show ti
+
+putZonedTime :: TypeInfo -> ZonedTime -> Put
+putZonedTime (TIDateTimeOffset s) zt = putDateTimeOffset s zt
+putZonedTime ti _ = error $ "putZonedTime: " <> show ti
+
+getTimeOfDay :: TypeInfo -> Get TimeOfDay
+getTimeOfDay (TITime s) = getTime s
+getTimeOfDay ti = error $ "getTimeOfDay: " <> show ti
+
+putTimeOfDay :: TypeInfo -> TimeOfDay -> Put
+putTimeOfDay (TITime s) t = putTime s t
+putTimeOfDay ti _ = error $ "putTimeOfDay: " <> show ti
+
+nullError :: String -> a
+nullError tn = error $ tn <> ".fromRawBytes: Null value is not convertible to " <> tn
+
+instance Data Day where
+  fromRawBytes ti rb = withValidDay ti $ \_ -> maybe (nullError "Day") (runGet getDate) rb
+  toRawBytes ti d = withValidDay ti $ \_ -> Just $ runPut $ putDate d
+
+instance Data (Maybe Day) where
+  fromRawBytes ti rb = withValidDay ti $ \_ -> runGet getDate <$> rb
+  toRawBytes ti d = withValidDay ti $ \_ -> runPut . putDate <$> d
+
+instance Data TimeOfDay where
+  fromRawBytes ti rb = withValidTimeOfDay ti $ \vt -> maybe (nullError "TimeOfDay") (runGet (getTimeOfDay vt)) rb
+  toRawBytes ti t = withValidTimeOfDay ti $ \vt -> Just $ runPut $ putTimeOfDay vt t
+
+instance Data (Maybe TimeOfDay) where
+  fromRawBytes ti rb = withValidTimeOfDay ti $ \vt -> runGet (getTimeOfDay vt) <$> rb
+  toRawBytes ti t = withValidTimeOfDay ti $ \vt -> runPut . putTimeOfDay vt <$> t
+
+instance Data LocalTime where
+  fromRawBytes ti rb = withValidLocalTime ti $ \vt -> maybe (nullError "LocalTime") (runGet (getLocalTime vt)) rb
+  toRawBytes ti t = withValidLocalTime ti $ \vt -> Just $ runPut $ putLocalTime vt t
+
+instance Data (Maybe LocalTime) where
+  fromRawBytes ti rb = withValidLocalTime ti $ \vt -> runGet (getLocalTime vt) <$> rb
+  toRawBytes ti t = withValidLocalTime ti $ \vt -> runPut . putLocalTime vt <$> t
+
+instance Data ZonedTime where
+  fromRawBytes ti rb = withValidZonedTime ti $ \vt -> maybe (nullError "ZonedTime") (runGet (getZonedTime vt)) rb
+  toRawBytes ti t = withValidZonedTime ti $ \vt -> Just $ runPut $ putZonedTime vt t
+
+instance Data (Maybe ZonedTime) where
+  fromRawBytes ti rb = withValidZonedTime ti $ \vt -> runGet (getZonedTime vt) <$> rb
+  toRawBytes ti t = withValidZonedTime ti $ \vt -> runPut . putZonedTime vt <$> t
+
+
+
+-- | Resolve a @sql_variant@ value into the type and the value it holds.
+-- Other types are returned as they are.
+--
+-- [\[MS-TDS\] 2.2.5.5.4 SQL_VARIANT Values](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/2435ed85-8a5b-4aa4-b3e5-d1d8b6fb0dc6)
+unwrapVariant :: TypeInfo -> RawBytes -> (TypeInfo, RawBytes)
+unwrapVariant (TIVariant _) Nothing = (TINull, Nothing)
+unwrapVariant (TIVariant _) (Just bs) = Get.runGet f bs
+  where
+    f :: Get (TypeInfo, RawBytes)
+    f = do
+      baseType <- Get.getWord8
+      propLen <- Get.getWord8
+      props <- Get.getLazyByteString (fromIntegral propLen)
+      value <- Get.getRemainingLazyByteString
+      let ti = case baseType of
+            0x6a -> Get.runGet (TIDecimalN <$> Get.getWord8 <*> Get.getWord8) props
+            0x6c -> Get.runGet (TINumericN <$> Get.getWord8 <*> Get.getWord8) props
+            0xa7 -> Get.runGet (TIBigVarChar <$> Get.getWord16le <*> getCollation) props
+            0xaf -> Get.runGet (TIBigChar <$> Get.getWord16le <*> getCollation) props
+            0xe7 -> Get.runGet (TINVarChar <$> Get.getWord16le <*> getCollation) props
+            0xef -> Get.runGet (TINChar <$> Get.getWord16le <*> getCollation) props
+            0xa5 -> Get.runGet (TIBigVarBinary <$> Get.getWord16le) props
+            0xad -> Get.runGet (TIBigBinary <$> Get.getWord16le) props
+            0x24 -> TIGUID
+            0x29 -> TITime $ LB.head props
+            0x2a -> TIDateTime2 $ LB.head props
+            0x2b -> TIDateTimeOffset $ LB.head props
+            -- fixed length types and date have no properties
+            _ -> Get.runGet getTypeInfo (LB.singleton baseType)
+      return (ti, Just value)
+unwrapVariant ti rb = (ti, rb)

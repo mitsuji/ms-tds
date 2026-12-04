@@ -1,38 +1,41 @@
 # Changelog for ms-tds
 
-## 0.4.1.0
+## 0.5.0.0 (unreleased)
 
-Maintenance release: bug fixes, TLS 1.2 and GHC 9.2 - 9.12. The API is
-unchanged except for the additions below.
+### Breaking changes
+- Wider types: `MCDUserType` and `RVUserType` are `Word32`, `DoneRowCount` is
+  `Int64`, `InfoLineNumber` is `Int32` (TDS 7.2 sizes).
+- New constructors in `TypeInfo`, `TokenStream` and `ClientMessage`.
+- `Login7` has a new field (`l7FeatureExt`).
+
+### TDS 7.2 - 7.4
+- `getServerTokenStreams` / `getTokenStreamsWith` parse responses of a given
+  TDS version (the version in LOGINACK is followed automatically).
+- LOGIN7 layout of TDS 7.2+ and FeatureExt (TDS 7.4), FEDAUTH feature
+  (security token), FEDAUTH_TOKEN message.
+- ALL_HEADERS (`CMSqlBatchH`, `CMRpcRequestH`) with the transaction descriptor.
+- RPC batch separator of TDS 7.2+.
+- Tokens: NBCROW (returned as `TSRow`), FEATUREEXTACK, FEDAUTHINFO,
+  SESSIONSTATE; ENVCHANGE parsed by type (including routing, `routingInfo`).
+- Data types: PLP (`varchar(max)`, `nvarchar(max)`, `varbinary(max)`), `xml`,
+  UDT, `sql_variant` (`unwrapVariant`), `date`, `time`, `datetime2`,
+  `datetimeoffset` (`Day`, `TimeOfDay`, `LocalTime`, `ZonedTime`, `UTCTime`).
+- `TDS` version constants `tdsVersion71` .. `tdsVersion74`.
 
 ### Fixes
-- money: the low 32 bits are unsigned (values like 214748.3648 were decoded
-  as negative).
-- tinyint is 0 - 255 (255 was decoded as -1).
-- Names longer than 127 characters and messages longer than 32767
-  characters are decoded correctly (the length overflowed).
-- RPC procedure / parameter name lengths are counted in UTF-16 code units.
-- PRELOGIN: unknown option tokens are skipped; an empty option list is
-  accepted.
-- An unknown TYPE_INFO or a missing COLMETADATA fails in `Get` instead of
-  a pattern match error.
-- LOGIN7: the client MAC address is padded to 6 bytes (with the default,
-  empty address the fields after it were misplaced).
-- PRELOGIN: THREADID without a value is encoded with the length 0.
-- Integers out of the range of the SQL type (tinyint, smallint, int,
-  bigint) raise an error instead of being wrapped.
+- money: wrong value when the low 32 bits have the top bit set.
+- tinyint was read as signed.
+- Lengths of column names, error messages and ENVCHANGE values over 127 characters.
+- RPC procedure / parameter name lengths with surrogate pairs.
+- PRELOGIN: unknown options are skipped; malformed input is a decode error.
+- Unsupported TYPE_INFO is a decode error instead of a crash.
+- NULL is convertible to every `Maybe a`.
 
 ### TLS
-- TLS 1.2 (TLS 1.0 was the only version, which current servers reject and
-  tls >= 2.0 does not implement). A TLS record may span several packets.
-- `contextNew` keeps its behaviour (no certificate validation). New:
-  `contextNewWith`, `contextNewStrict`, `clientParamsValidating`,
-  `clientParamsTrustServerCertificate`.
-- The TLS handshake may come in TABULAR RESULT packets (0x04) from older
-  servers as well as in PRELOGIN packets. `newWrappedBackend` (the TLS
-  backend of `contextNewWith`) is exported.
+- TLS 1.2 (TLS 1.0 / 1.1 are no longer offered).
+- `contextNewWith`, `clientParamsValidating`, `clientParamsTrustServerCertificate`
+  (certificate validation), `contextNewStrict` (TDS 8.0).
+- Supports tls 1.5 - 2.1 (GHC 9.2 - 9.12).
 
 ### Build
-- GHC 9.2 - 9.12 (base >= 4.16).
-- A cabal file instead of package.yaml; the flag `crypton` selects
-  tls >= 1.7 with crypton-x509-* or an older tls with x509-*.
+- Cabal file instead of package.yaml, test suite, CI.

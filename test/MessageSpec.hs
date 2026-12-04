@@ -9,6 +9,13 @@ import qualified Data.Text as T
 import Data.Binary (encode, get)
 import Data.Binary.Get (runGetOrFail)
 
+import Data.Binary.Get (runGet, getWord32le, getWord16le, getWord8, skip)
+import Data.Binary.Put (runPut)
+import qualified Data.Binary.Put
+import Data.Bits ((.&.))
+import qualified Data.Text.Encoding as TE
+import Data.Time (Day, fromGregorian, LocalTime(..), TimeOfDay(..), ZonedTime(..), zonedTimeToUTC, UTCTime(..))
+
 import Database.Tds.Message
 
 decodeEither :: LB.ByteString -> Either String TokenStreams
@@ -74,3 +81,103 @@ spec = do
       (fromRawBytes TIIntN1 (Just (LB.pack [0x80])) :: Int) `shouldBe` 128
     it "encodes 255 as 0xff" $
       toRawBytes TIInt1 (255 :: Int) `shouldBe` Just (LB.pack [0xff])
+
+
+  describe "TDS 7.2+ token streams" $ do
+    let colInt = B.pack [0x81, 1,0, 0,0,0,0, 0,0, 0x26,4, 1, 0x61,0]  -- 1 column: int (UserType ULONG)
+        done74 = B.pack [0xfd, 0,0, 0xc1,0, 1,0,0,0,0,0,0,0]
+        decodeV v bs = case runGetOrFail (getTokenStreamsWith v) (LB.fromStrict bs) of
+          Left (_,_,e) -> Left e
+          Right (_,_,x) -> Right x
+    it "reads 4 byte UserType and 8 byte row count" $
+      case decodeV tdsVersion74 (colInt <> B.pack [0xd1, 4, 42,0,0,0] <> done74) of
+        Right (TokenStreams [TSColMetaData _, TSRow [RCDOrdinal v], TSDone (Done _ _ n)]) -> do
+          (fromRawBytes (TIIntN4) v :: Int) `shouldBe` 42
+          n `shouldBe` 1
+        x -> expectationFailure (show x)
+    it "reads NBCROW as ROW with NULL columns" $ do
+      let col2 = B.pack [0x81, 2,0, 0,0,0,0, 0,0, 0x26,4, 1, 0x61,0
+                                , 0,0,0,0, 0,0, 0x26,4, 1, 0x62,0]
+      case decodeV tdsVersion74 (col2 <> B.pack [0xd2, 0x01, 4, 7,0,0,0] <> done74) of
+        Right (TokenStreams [_, TSRow [RCDOrdinal a, RCDOrdinal b], _]) -> do
+          (fromRawBytes TIIntN4 a :: Maybe Int) `shouldBe` Nothing
+          (fromRawBytes TIIntN4 b :: Maybe Int) `shouldBe` Just 7
+        x -> expectationFailure (show x)
+    it "reads PLP values in chunks" $ do
+      -- nvarchar(max)
+      let colMax = B.pack [0x81, 1,0, 0,0,0,0, 0,0, 0xe7,0xff,0xff, 0x09,0x04,0xd0,0x00,0x34, 1, 0x61,0]
+          plp = B.pack [0xd1, 4,0,0,0,0,0,0,0, 2,0,0,0, 0x61,0, 2,0,0,0, 0x62,0, 0,0,0,0]
+          plpNull = B.pack [0xd1, 0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff]
+      case decodeV tdsVersion74 (colMax <> plp <> plpNull <> done74) of
+        Right (TokenStreams [TSColMetaData (Just (ColMetaData [MetaColumnData _ _ ti _ _])), TSRow [RCDOrdinal a], TSRow [RCDOrdinal b], _]) -> do
+          (fromRawBytes ti a :: Maybe T.Text) `shouldBe` Just "ab"
+          (fromRawBytes ti b :: Maybe T.Text) `shouldBe` Nothing
+        x -> expectationFailure (show x)
+    it "switches to the version in LOGINACK" $ do
+      let loginAck = B.pack [0xad, 0,0, 1, 0x74,0,0,4, 0] <> B.pack [16,0,0,0]
+          fixLen bs = B.take 1 bs <> B.pack [fromIntegral (B.length bs - 3), 0] <> B.drop 3 bs
+      case decodeV tdsVersion71 (fixLen loginAck <> done74) of
+        Right (TokenStreams [TSLoginAck _ v _ _, TSDone (Done _ _ n)]) -> (v, n) `shouldBe` (tdsVersion74, 1)
+        x -> expectationFailure (show x)
+    it "reads a routing ENVCHANGE" $ do
+      let server = TE.encodeUtf16LE "srv.example"
+          rt = runPut (do putWord8' 0; putWord16le' 11001; putWord16le' 11) <> LB.fromStrict server
+          body = LB.pack [20] <> runPut (putWord16le' (fromIntegral (LB.length rt))) <> rt <> LB.pack [0,0]
+          tok = LB.pack [0xe3] <> runPut (putWord16le' (fromIntegral (LB.length body))) <> body
+      case decodeV tdsVersion74 (LB.toStrict tok <> done74) of
+        Right (TokenStreams [TSEnvChange 20 new _, _]) -> routingInfo new `shouldBe` Just (11001, "srv.example")
+        x -> expectationFailure (show x)
+
+  describe "TDS 7.3 date and time" $ do
+    it "decodes date" $
+      (fromRawBytes TIDate (Just (LB.pack [0x80,0x46,0x0b])) :: Maybe Day) `shouldBe` Just (fromGregorian 2024 2 29)
+    it "round-trips datetime2(7)" $ do
+      let lt = LocalTime (fromGregorian 2024 2 29) (TimeOfDay 12 34 56.1234567)
+      (fromRawBytes (TIDateTime2 7) (toRawBytes (TIDateTime2 7) lt) :: LocalTime) `shouldBe` lt
+    it "round-trips datetimeoffset" $ do
+      let zt = ZonedTime (LocalTime (fromGregorian 2024 1 1) (TimeOfDay 9 0 0)) (read "+0900")
+          zt' = fromRawBytes (TIDateTimeOffset 3) (toRawBytes (TIDateTimeOffset 3) zt) :: ZonedTime
+      zonedTimeToUTC zt' `shouldBe` zonedTimeToUTC zt
+      show zt' `shouldBe` show zt
+    it "reads datetime2 as UTCTime" $ do
+      let lt = LocalTime (fromGregorian 2000 1 1) (TimeOfDay 0 0 1)
+      (fromRawBytes (TIDateTime2 0) (toRawBytes (TIDateTime2 0) lt) :: UTCTime) `shouldBe` UTCTime (fromGregorian 2000 1 1) 1
+
+  describe "sql_variant" $
+    it "unwraps an int" $ do
+      let (ti, rb) = unwrapVariant (TIVariant 8016) (Just (LB.pack [0x38, 0, 5,0,0,0]))
+      (fromRawBytes ti rb :: Int) `shouldBe` 5
+
+  describe "LOGIN7" $ do
+    let login v fe = (defaultLogin7 { l7UserName = "sa", l7Database = "db" }) { l7TdsVersion = v, l7FeatureExt = fe } `asTypeOf` defaultLogin7
+        header bs = runGet ((,,) <$> getWord32le <*> getWord32le <*> (skip 16 >> skip 3 >> getWord8)) bs
+        offsetOf i bs = runGet (skip (36 + 4 * i) >> ((,) <$> getWord16le <*> getWord16le)) bs
+    it "TDS 7.1: total length and offsets" $ do
+      let bs = encode (login tdsVersion71 [])
+      let (len, ver, _) = header bs
+      (fromIntegral len, ver) `shouldBe` (LB.length bs, tdsVersion71)
+      offsetOf 0 bs `shouldBe` (86, 0)
+      let (o, l) = offsetOf 1 bs
+      LB.take (fromIntegral l * 2) (LB.drop (fromIntegral o) bs) `shouldBe` LB.fromStrict (TE.encodeUtf16LE "sa")
+    it "TDS 7.4 with FeatureExt" $ do
+      let token = TE.encodeUtf16LE "tok"
+          bs = encode (login tdsVersion74 [FeatureExtFedAuth (FedAuthSecurityToken token Nothing) True])
+          (len, ver, flag3) = header bs
+      (fromIntegral len, ver) `shouldBe` (LB.length bs, tdsVersion74)
+      flag3 .&. 0x10 `shouldBe` 0x10
+      offsetOf 0 bs `shouldBe` (94, 0)
+      let (eo, el) = offsetOf 5 bs
+      el `shouldBe` 4
+      let feOff = runGet getWord32le (LB.drop (fromIntegral eo) bs)
+          fe = LB.drop (fromIntegral feOff) bs
+      LB.unpack (LB.take 6 fe) `shouldBe` [0x02, 11,0,0,0, 0x03]
+      LB.last bs `shouldBe` 0xff
+
+  describe "ALL_HEADERS" $
+    it "puts the transaction descriptor before SQLBatch" $ do
+      let bs = runPut (putClientMessage 4096 (CMSqlBatchH (transactionHeaders 0x1122) (SqlBatch "x")))
+      LB.unpack (LB.take 22 (LB.drop 8 bs)) `shouldBe`
+        [22,0,0,0, 18,0,0,0, 2,0, 0x22,0x11,0,0,0,0,0,0, 1,0,0,0]
+  where
+    putWord8' = Data.Binary.Put.putWord8
+    putWord16le' = Data.Binary.Put.putWord16le
