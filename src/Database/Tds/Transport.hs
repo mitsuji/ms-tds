@@ -1,124 +1,194 @@
 {-# LANGUAGE CPP #-}
 
-module Database.Tds.Transport (contextNew) where
+-- | TLS over a TDS connection.
+--
+-- In TDS 7.x the TLS handshake records are carried inside TDS PRELOGIN
+-- packets (type 0x12). Once the handshake has finished, TLS records are sent
+-- and received on the socket as they are.
+--
+-- [\[MS-TDS\] 3.2.5.2 Sent TLS/SSL Negotiation Packet State](https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/d62e225b-d865-4ccc-8f73-de1ef49e30d4)
+module Database.Tds.Transport ( contextNew
+                              , contextNewWith
+                              , contextNewStrict
+                              , clientParamsValidating
+                              , clientParamsTrustServerCertificate
+                              , recvExactly
+                              ) where
 
-import Data.Monoid((<>),mempty)
-import Control.Applicative((<$>),(<*>))
-
-import Network.Socket (Socket,close)
-import Network.Socket.ByteString (recv,sendAll)
+import Control.Exception (throwIO, ErrorCall(..))
+import Control.Monad (when, unless)
+import Data.IORef
 
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as LB
+import qualified Data.ByteString.Builder as BB
 
-import Data.Binary (decode,encode)
+import Network.Socket (Socket)
+import Network.Socket.ByteString (recv, sendAll)
 
-import Data.Default.Class (def)
+import Data.Binary (decode, encode)
+
 import qualified Network.TLS as TLS
-import Network.TLS (ClientParams(..),Supported(..),Shared(..),ValidationCache(..),ValidationCacheResult(..))
-import Network.TLS.Extra.Cipher (ciphersuite_strong)
-import Data.X509.CertificateStore (CertificateStore(..))
+import Network.TLS (ClientParams(..), Supported(..), Shared(..), ValidationCache(..), ValidationCacheResult(..))
+import Network.TLS.Extra.Cipher (ciphersuite_default)
 import System.X509 (getSystemCertificateStore)
-
-import Control.Concurrent(MVar(..),newMVar,readMVar,modifyMVar_)
+#if !MIN_VERSION_tls(2,0,0)
+import Data.Default.Class (def)
+#endif
 
 import Database.Tds.Message.Header
-#if !MIN_VERSION_tls(1,3,0)
-import Crypto.Random(createEntropyPool,cprgCreate,SystemRNG(..))
-#endif
 
 
--- | [\[MS-TDS\] 3.2.5.2 Sent TLS/SSL Negotiation Packet State](https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/d62e225b-d865-4ccc-8f73-de1ef49e30d4)
+-- | TLS context for the legacy \"encrypt the login packet only\" mode.
+--
+-- The server certificate is NOT validated (kept for compatibility with older
+-- versions of this library). New code should use 'contextNewWith' together
+-- with 'clientParamsValidating'.
 contextNew :: Socket -> String -> IO TLS.Context
-contextNew sock host = do
-  certStore <- getSystemCertificateStore
-  sock' <- newSecureSocket sock
-#if MIN_VERSION_tls(1,3,0)
-  TLS.contextNew (getBackend sock') (getTlsParams host certStore)
-#else
-  pool <- createEntropyPool
-  TLS.contextNew (getBackend sock') (getTlsParams host certStore) (cprgCreate pool :: SystemRNG)
-#endif
+contextNew sock host = contextNewWith sock (clientParamsTrustServerCertificate host)
 
 
-
-data SecureSocket = SecureSocket{ getSocket::Socket
-                                , getSendBuff::MVar B.ByteString
-                                , getSendStep::MVar Int
-                                , getRecvBuff::MVar B.ByteString
-                                }
-                    
-newSecureSocket sock = SecureSocket sock <$> newMVar mempty <*> newMVar 0 <*> newMVar mempty
-
-getBackend sock' = TLS.Backend flush (close sock) sendAll' recvAll
-      where
-        sock = getSocket sock'
-              
-        flush = return()
-          
-        -- [MEMO] Put them into TDS packets at regular intervals
-        -- [TODO] Consider a better implementation
-        sendAll' bs = do
-          step <- readMVar (getSendStep sock')
-          case step of
-            0 -> sendAll sock $ (header bs) <> bs --0x16
-            1 -> appendBuff -- 0x16
-            2 -> appendBuff -- 0x14
-            3 -> do
-              buff <- readMVar (getSendBuff sock')
-              let bs' = buff <> bs
-              sendAll sock $ (header bs') <> bs' -- 0x16
-              modifyMVar_ (getSendBuff sock') (\_ -> return mempty)
-            _ -> sendAll sock bs -- 0x17
-          modifyMVar_ (getSendStep sock') (return . (+1))
-            where
-              appendBuff = modifyMVar_ (getSendBuff sock') (return . (<>bs))
-              header bs = LB.toStrict $ encode $ Header 0x12 1 (fromIntegral $ B.length bs +8) 0 0 0
-          
-        -- [MEMO] This doesn't work
-        -- [MEMO] Want to do this
-        sendAll'' bs = do
-          case B.head bs of
-            0x17 -> sendAll sock bs
-            _    -> sendAll sock $ (header bs) <> bs
-            where
-              header bs = LB.toStrict $ encode $ Header 0x12 1 (fromIntegral $ B.length bs +8) 0 0 0
-          
-
-        -- [MEMO] Remove TDS header
-        -- [MEMO] Receive as much as possible from the source. and return only sink's requested size for each turn.
-        -- [TODO] Consider a better implementation
-        recvAll len = do
-          buff <- readMVar (getRecvBuff sock')
-          if B.null buff
-            then recvDropBuff
-            else dropBuff
-                 
-            where
-              recvDropBuff = do
-                header <- recv sock 8
-                let (Header _ _ totalLen _ _ _) = decode $ LB.fromStrict header
-                body <- recv sock $ fromIntegral $ totalLen -8
-                let bs = B.take len body
-                modifyMVar_ (getRecvBuff sock') (\_ -> return $ B.drop len body)
-                return bs
-                
-              dropBuff = do
-                buff <- readMVar (getRecvBuff sock')
-                let bs = B.take len buff
-                modifyMVar_ (getRecvBuff sock') (\_ -> return $ B.drop len buff)
-                return bs
-
-
-getTlsParams :: String -> CertificateStore -> ClientParams
-getTlsParams host store =
-  (TLS.defaultParamsClient host mempty) { clientSupported = def { supportedVersions = [TLS.TLS10]
-                                                                , supportedCiphers = ciphersuite_strong
-                                                                }
-                                        , clientShared = def { sharedCAStore = store
-                                                             , sharedValidationCache = validateCache
-                                                             }
-                                        }
+-- | TLS context for TDS 7.x: handshake records are wrapped in PRELOGIN
+-- packets, application data records are sent as they are.
+--
+-- Only TLS 1.2 can be negotiated in this mode (SQL Server does not support
+-- TLS 1.3 inside PRELOGIN packets), so TLS 1.3 is removed from the
+-- supported versions.
+contextNewWith :: Socket -> ClientParams -> IO TLS.Context
+contextNewWith sock params = do
+  backend <- newWrappedBackend sock
+  TLS.contextNew backend (onlyTls12 params)
   where
-    validateCache = ValidationCache (\_ _ _ -> return ValidationCachePass) (\_ _ _ -> return ())
+    onlyTls12 p = p { clientSupported = (clientSupported p) { supportedVersions = [TLS.TLS12] } }
 
+
+-- | TLS context for TDS 8.0 (strict encryption): TLS is negotiated directly on
+-- the socket before PRELOGIN.
+contextNewStrict :: Socket -> ClientParams -> IO TLS.Context
+contextNewStrict sock params = TLS.contextNew (rawBackend sock) params
+
+
+-- | Client parameters that validate the server certificate against the system
+-- certificate store.
+--
+-- The first argument is the host name used for SNI; the second, if given, is
+-- the name expected in the certificate (@HostNameInCertificate@).
+clientParamsValidating :: String -> Maybe String -> IO ClientParams
+clientParamsValidating host mCertHost = do
+  store <- getSystemCertificateStore
+  let p = TLS.defaultParamsClient host mempty
+  return p { clientServerIdentification = (maybe host id mCertHost, mempty)
+           , clientSupported = supported
+           , clientShared = (clientShared p) { sharedCAStore = store }
+           }
+
+-- | Client parameters that accept any server certificate
+-- (@TrustServerCertificate=true@). The connection is encrypted but is not
+-- protected against man-in-the-middle attacks.
+clientParamsTrustServerCertificate :: String -> ClientParams
+clientParamsTrustServerCertificate host =
+  let p = TLS.defaultParamsClient host mempty
+  in p { clientSupported = supported
+       , clientShared = (clientShared p) { sharedValidationCache = trustAll }
+       }
+  where
+    trustAll = ValidationCache (\_ _ _ -> return ValidationCachePass) (\_ _ _ -> return ())
+
+supported :: Supported
+supported =
+#if MIN_VERSION_tls(2,0,0)
+  TLS.defaultSupported
+#else
+  def
+#endif
+    { supportedVersions = [TLS.TLS13, TLS.TLS12]
+    , supportedCiphers = ciphersuite_default
+    }
+
+
+-- | Receive exactly @n@ bytes from the socket.
+recvExactly :: Socket -> Int -> IO B.ByteString
+recvExactly sock n = go n []
+  where
+    go 0 acc = return $ B.concat (reverse acc)
+    go m acc = do
+      bs <- recv sock m
+      when (B.null bs) $ throwIO $ ErrorCall "recvExactly: connection closed by the server"
+      go (m - B.length bs) (bs:acc)
+
+
+rawBackend :: Socket -> TLS.Backend
+rawBackend sock = TLS.Backend { TLS.backendFlush = return ()
+                              , TLS.backendClose = return ()
+                              , TLS.backendSend  = sendAll sock
+                              , TLS.backendRecv  = recvExactly sock
+                              }
+
+
+data RecvMode = Wrapped | Raw
+              deriving (Eq)
+
+-- | Handshake records are buffered and sent in one PRELOGIN packet right
+-- before the client starts to wait for the server (SQL Server expects a
+-- whole flight, e.g. ClientKeyExchange + ChangeCipherSpec + Finished, in one
+-- packet). An application data record (content type 0x17) is sent as it is.
+--
+-- On the receiving side, a TDS PRELOGIN packet (0x12) is unwrapped, anything
+-- else is a raw TLS record (content types 0x14 - 0x17).
+newWrappedBackend :: Socket -> IO TLS.Backend
+newWrappedBackend sock = do
+  sendBuf  <- newIORef mempty
+  recvBuf  <- newIORef B.empty
+  recvMode <- newIORef Wrapped
+  let
+    flushSend = do
+      buf <- LB.toStrict . BB.toLazyByteString <$> readIORef sendBuf
+      unless (B.null buf) $ do
+        writeIORef sendBuf mempty
+        sendAll sock $ LB.toStrict $ wrap buf
+
+    send bs
+      | not (B.null bs) && B.head bs == 0x17 = flushSend >> sendAll sock bs
+      | otherwise = modifyIORef' sendBuf (<> BB.byteString bs)
+
+    fill = do
+      mode <- readIORef recvMode
+      case mode of
+        Raw -> recv sock 16384 >>= \bs -> do
+          when (B.null bs) $ throwIO $ ErrorCall "TLS: connection closed by the server"
+          modifyIORef' recvBuf (<> bs)
+        Wrapped -> do
+          b0 <- recvExactly sock 1
+          if B.head b0 == 0x12
+            then do
+              rest <- recvExactly sock (headerLength - 1)
+              let Header _ _ len _ _ _ = decode (LB.fromStrict (b0 <> rest))
+              when (fromIntegral len < (headerLength :: Int)) $
+                throwIO $ ErrorCall "TLS: invalid PRELOGIN packet length"
+              body <- recvExactly sock (fromIntegral len - headerLength)
+              modifyIORef' recvBuf (<> body)
+            else do
+              writeIORef recvMode Raw
+              modifyIORef' recvBuf (<> b0)
+
+    recvN n = do
+      flushSend
+      let loop = do
+            buf <- readIORef recvBuf
+            if B.length buf >= n
+              then do
+                let (x, rest) = B.splitAt n buf
+                writeIORef recvBuf rest
+                return x
+              else fill >> loop
+      loop
+
+  return TLS.Backend { TLS.backendFlush = return ()
+                     , TLS.backendClose = return ()
+                     , TLS.backendSend  = send
+                     , TLS.backendRecv  = recvN
+                     }
+  where
+    -- [MEMO] a handshake flight is far smaller than the 4096 byte default packet size
+    wrap :: B.ByteString -> LB.ByteString
+    wrap bs = encode (Header 0x12 1 (fromIntegral $ B.length bs + headerLength) 0 0 0) <> LB.fromStrict bs
