@@ -313,16 +313,18 @@ putRpcReqBatch (RpcReqBatchProcId pid flgs pds) = do
   mapM_ putRpcReqBatchParam pds
   
 putRpcReqBatch (RpcReqBatchProcName pn flgs pds) = do
-  Put.putWord16le $ fromIntegral $ T.length pn -- [MEMO] text length
-  Put.putByteString $ T.encodeUtf16LE pn
+  let bs = T.encodeUtf16LE pn
+  Put.putWord16le $ fromIntegral $ B.length bs `div` 2 -- [MEMO] length in UTF-16 code units
+  Put.putByteString bs
   Put.putWord16le flgs
   mapM_ putRpcReqBatchParam pds
   
 
 putRpcReqBatchParam :: RpcReqBatchParam -> Put
 putRpcReqBatchParam (RpcReqBatchParam pn sf ti val) = do
-  Put.putWord8 $ fromIntegral $ T.length pn -- [MEMO] text length
-  Put.putByteString $ T.encodeUtf16LE pn
+  let bs = T.encodeUtf16LE pn
+  Put.putWord8 $ fromIntegral $ B.length bs `div` 2 -- [MEMO] length in UTF-16 code units
+  Put.putByteString bs
   Put.putWord8 sf
   put ti
   putRawBytes ti val

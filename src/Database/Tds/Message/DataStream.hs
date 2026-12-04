@@ -205,6 +205,12 @@ getTypeInfo = f =<< Get.getWord8
 
     f 0x22 = TIImage <$> Get.getWord32le
 
+    f x = fail $ "getTypeInfo: unsupported data type 0x" <> showHex2 x
+
+    showHex2 :: Word8 -> String
+    showHex2 w = [hexDigit (w `div` 16), hexDigit (w `mod` 16)]
+    hexDigit d = "0123456789abcdef" !! fromIntegral d
+
 
 
 -- https://msdn.microsoft.com/en-us/library/dd358284.aspx
