@@ -67,3 +67,10 @@ spec = do
       fmap show (decodePrelogin bs) `shouldBe` Right (show (Prelogin [PLOVersion 16 0 0 0]))
     it "accepts an empty option list" $
       fmap show (decodePrelogin (LB.pack [0xff])) `shouldBe` Right (show (Prelogin []))
+
+  describe "tinyint" $ do
+    it "is unsigned (255 is not -1)" $ do
+      (fromRawBytes TIInt1 (Just (LB.pack [0xff])) :: Int) `shouldBe` 255
+      (fromRawBytes TIIntN1 (Just (LB.pack [0x80])) :: Int) `shouldBe` 128
+    it "encodes 255 as 0xff" $
+      toRawBytes TIInt1 (255 :: Int) `shouldBe` Just (LB.pack [0xff])
