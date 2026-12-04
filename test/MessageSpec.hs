@@ -190,6 +190,23 @@ spec = do
       case runGetOrFail (getServerTokenStreams tdsVersion74) msg of
         Right (_, _, TokenStreams [TSDone (Done 0 _ _), TSDone (Done 0x20 _ _)]) -> return ()
         r -> expectationFailure (show r)
+
+  describe "incremental parsing" $ do
+    it "reads a packet" $ do
+      let pkt = LB.pack [0x04, 0x01, 0, 10, 0, 0, 1, 0, 0xaa, 0xbb]
+      runGet getPacket pkt `shouldBe` (0x04, True, B.pack [0xaa, 0xbb])
+    it "reads tokens one at a time, carrying COLMETADATA to the rows" $ do
+      let colmeta = LB.pack [0x81, 1,0, 0,0,0,0, 0,0, 0x38, 1, 0x61,0]  -- one int column "a"
+          row = LB.pack [0xd1, 42,0,0,0]
+          done = LB.pack [0xfd, 0,0, 0,0] <> runPut (Data.Binary.Put.putWord64le 1)
+          go ps bs acc
+            | LB.null bs = reverse acc
+            | otherwise = case runGetOrFail (getTokenStream ps) bs of
+                Left (_, _, e) -> error e
+                Right (rest, _, (t, ps')) -> go ps' rest (t : acc)
+      case go (tokenParserState tdsVersion74) (colmeta <> row <> done) [] of
+        [TSColMetaData (Just _), TSRow [RCDOrdinal _], TSDone _] -> return ()
+        ts -> expectationFailure (show ts)
   where
     putWord8' = Data.Binary.Put.putWord8
     putWord16le' = Data.Binary.Put.putWord16le

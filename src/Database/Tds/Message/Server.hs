@@ -8,6 +8,9 @@
 module Database.Tds.Message.Server ( TokenStreams (..)
                                    , TokenStream (..)
                                    , getTokenStreamsWith
+                                   , TokenParserState
+                                   , tokenParserState
+                                   , getTokenStream
                                    , routingInfo
                                    
                                    , AltMetaData (..)
@@ -717,6 +720,21 @@ getInfoBody ver = do
 getTokenStreamsWith :: Word32 -> Get TokenStreams
 getTokenStreamsWith ver =
   TokenStreams <$> evalStateT getTokenStreamsS (MetaData ver Nothing Nothing)
+
+
+-- | State of an incremental token parser: the TDS version and the last
+-- COLMETADATA (needed to read rows).
+newtype TokenParserState = TokenParserState MetaData
+
+-- | The state at the start of a response, for the given TDS version.
+tokenParserState :: Word32 -> TokenParserState
+tokenParserState ver = TokenParserState (MetaData ver Nothing Nothing)
+
+-- | Read one token. Use it to process a response token by token (for
+-- example rows as they arrive) instead of reading the whole response with
+-- 'getTokenStreamsWith'.
+getTokenStream :: TokenParserState -> Get (TokenStream, TokenParserState)
+getTokenStream (TokenParserState m) = fmap TokenParserState <$> runStateT getTokenStreamS m
 
 
 -- | The new value of a routing ENVCHANGE (type 20): (port, alternate server).

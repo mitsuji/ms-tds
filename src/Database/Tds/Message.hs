@@ -64,6 +64,10 @@ module Database.Tds.Message ( -- * Client Message
                             , TokenStreams (..)
                             , TokenStream (..)
                             , getTokenStreamsWith
+                            , TokenParserState
+                            , tokenParserState
+                            , getTokenStream
+                            , getPacket
                             , routingInfo
                             
                             -- ** AltMetaData
@@ -181,6 +185,8 @@ import qualified Data.Binary.Get as Get
 
 import Control.Monad.Writer (WriterT(..),runWriterT,tell)
 import Control.Monad.Trans (lift)
+import Control.Monad (when)
+import Data.Bits ((.&.))
 
 import Database.Tds.Primitives.Null
 import Database.Tds.Primitives.Decimal
@@ -216,6 +222,16 @@ putMessage ps pt bs = mapM_ f $ split (ps -headerLength) bs
       in if LB.null rem
          then [(True,lbs')]
          else (False,lbs'): split len rem
+
+
+-- | Read one packet: its type, whether it is the last packet of the message
+-- (EOM) and its payload. For reading a response packet by packet.
+getPacket :: Get (Word8, Bool, B.ByteString)
+getPacket = do
+  Header pt flg len _ _ _ <- get
+  when (len < 8) $ fail "getPacket: invalid packet length"
+  bs <- Get.getByteString (fromIntegral len - 8)
+  return (pt, flg .&. 0x01 == 0x01, bs)
 
 
 getMessage :: Get (Word8,LB.ByteString)

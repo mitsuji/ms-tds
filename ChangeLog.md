@@ -8,6 +8,10 @@
 - New constructors in `TypeInfo`, `TokenStream` and `ClientMessage`.
 - `Login7` has a new field (`l7FeatureExt`).
 
+### Streaming
+- `getPacket`, `TokenParserState`, `tokenParserState`, `getTokenStream`: read
+  a response packet by packet and token by token.
+
 ### Cancellation
 - `CMAttention`: the ATTENTION message (cancel the request in progress).
 - `getServerTokenStreams` reads every token stream of a message, including
