@@ -49,6 +49,7 @@ module Database.Tds.Message.Client ( Login7
                                    , RpcReqBatchParam (..)
                                    , ParamName (..)
                                    , StatusFlag (..)
+                                   , TvpTypeName (..)
 
                                    , AllHeaders (..)
                                    , StreamHeader (..)
@@ -301,8 +302,17 @@ instance Binary SqlBatch where
 type ParamName = T.Text
 type StatusFlag = Word8
 
+-- | A parameter of an RPC request: a value, or a table-valued parameter
+-- (TDS 7.3+): the table type, the types of its columns and the rows.
 data RpcReqBatchParam = RpcReqBatchParam !ParamName !StatusFlag !TypeInfo !RawBytes
+                      | RpcReqBatchTvp !ParamName !StatusFlag !TvpTypeName ![TypeInfo] ![[RawBytes]]
                       deriving (Show)
+
+-- | The name of a table type: database (empty), schema, type name. The type
+-- name may be empty when calling a stored procedure (the server takes the
+-- type of the parameter).
+data TvpTypeName = TvpTypeName !T.Text !T.Text !T.Text
+                 deriving (Show)
 
 
 type ProcID = Word16
@@ -347,6 +357,36 @@ putRpcReqBatchParam (RpcReqBatchParam pn sf ti val) = do
   put ti
   putRawBytes ti val
   return ()
+
+-- [MS-TDS] 2.2.5.5.5 Table Valued Parameter
+putRpcReqBatchParam (RpcReqBatchTvp pn sf (TvpTypeName db schema tn) tis rows) = do
+  putBVarChar pn
+  Put.putWord8 sf
+  Put.putWord8 0xf3 -- TVP_TYPE
+  putBVarChar db
+  putBVarChar schema
+  putBVarChar tn
+  -- TVP_COLMETADATA
+  Put.putWord16le $ fromIntegral $ length tis
+  mapM_ (\ti -> do
+           Put.putWord32le 0      -- UserType
+           Put.putWord16le 0x0001 -- Flags: fNullable
+           put ti
+           Put.putWord8 0         -- ColName: empty
+        ) tis
+  Put.putWord8 0x00 -- TVP_END_TOKEN (no ordering / unique metadata)
+  mapM_ (\vals -> do
+           Put.putWord8 0x01 -- TVP_ROW_TOKEN
+           sequence_ $ zipWith putRawBytes tis vals
+        ) rows
+  Put.putWord8 0x00 -- TVP_END_TOKEN
+
+-- | B_VARCHAR: length in UTF-16 code units (1 byte) and the UTF-16LE text
+putBVarChar :: T.Text -> Put
+putBVarChar t = do
+  let bs = T.encodeUtf16LE t
+  Put.putWord8 $ fromIntegral $ B.length bs `div` 2
+  Put.putByteString bs
 
 
 -- | TDS 7.1 encoding (each batch followed by 0x80)

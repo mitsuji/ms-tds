@@ -179,6 +179,23 @@ spec = do
       LB.unpack (LB.take 22 (LB.drop 8 bs)) `shouldBe`
         [22,0,0,0, 18,0,0,0, 2,0, 0x22,0x11,0,0,0,0,0,0, 1,0,0,0]
 
+  describe "table-valued parameter" $
+    it "encodes the type name, the column metadata and the rows" $ do
+      let ti = TIIntN4
+          req = RpcRequest [RpcReqBatchProcName "p" 0
+                  [RpcReqBatchTvp "@t" 0 (TvpTypeName "" "dbo" "T") [ti] [[toRawBytes ti (1 :: Int)], [Nothing]]]]
+          bs = LB.unpack (encode req)
+          -- after the procedure name (2 + 2) and the option flags (2)
+          param = drop 6 bs
+      param `shouldBe`
+        ( [2, 0x40,0, 0x74,0, 0]                          -- "@t", status
+       ++ [0xf3, 0, 3, 0x64,0,0x62,0,0x6f,0, 1, 0x54,0]   -- TVP_TYPE, "", "dbo", "T"
+       ++ [1,0, 0,0,0,0, 1,0, 0x26,4, 0]                  -- 1 column: UserType, Flags, intn(4), no name
+       ++ [0]                                             -- TVP_END_TOKEN
+       ++ [1, 4, 1,0,0,0]                                 -- row: 1
+       ++ [1, 0]                                          -- row: NULL
+       ++ [0, 0x80] )                                     -- TVP_END_TOKEN, batch separator (7.1)
+
   describe "ATTENTION" $ do
     it "is a header-only packet of type 0x06" $
       LB.unpack (runPut (putClientMessage 4096 CMAttention)) `shouldBe` [0x06, 0x01, 0,8, 0,0, 0,0]

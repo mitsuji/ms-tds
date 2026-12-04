@@ -9,6 +9,7 @@
 - `Login7` has a new field (`l7FeatureExt`).
 
 ### Other
+- `RpcReqBatchTvp`, `TvpTypeName`: table-valued parameters of RPC requests.
 - `Money` is a number (`Eq`, `Ord`, `Num`, `Fractional`, `Real`, `RealFrac`).
 
 ### Streaming

@@ -50,6 +50,7 @@ module Database.Tds.Message ( -- * Client Message
                             , RpcReqBatchParam (..)
                             , ParamName (..)
                             , StatusFlag (..)
+                            , TvpTypeName (..)
 
                             , AllHeaders (..)
                             , StreamHeader (..)
