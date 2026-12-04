@@ -1,2 +1,11 @@
+module Main (main) where
+
+import Test.Hspec
+
+import qualified MessageSpec
+import qualified PrimitivesSpec
+
 main :: IO ()
-main = putStrLn "Test suite not yet implemented"
+main = hspec $ do
+  describe "Primitives" PrimitivesSpec.spec
+  describe "Message" MessageSpec.spec
