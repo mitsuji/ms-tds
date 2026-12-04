@@ -344,9 +344,9 @@ getTokenStreamS = do
             flags <- Get.getWord16le
             typeInfo <- Data.Binary.get
             maybeTableName <- case typeInfo of
-              TIText{}  -> Just <$> getText16
-              TINText{} -> Just <$> getText16
-              TIImage{} -> Just <$> getText16
+              TIText{}  -> Just <$> getTableName ver
+              TINText{} -> Just <$> getTableName ver
+              TIImage{} -> Just <$> getTableName ver
               _ -> return Nothing
             col <- getText8
             
@@ -731,3 +731,14 @@ routingInfo bs = case Get.runGetOrFail f (LB.fromStrict bs) of
       port <- Get.getWord16le
       server <- getText16
       return (port, server)
+
+
+-- | Table name of a text / ntext / image column: a single US_VARCHAR before
+-- TDS 7.2, a multi-part name (NumParts + US_VARCHARs) since TDS 7.2.
+-- The parts are joined with ".".
+getTableName :: Word32 -> Get T.Text
+getTableName ver
+  | isTds72 ver = do
+      n <- Get.getWord8
+      T.intercalate (T.pack ".") <$> mapM (const getText16) [1..n]
+  | otherwise = getText16
