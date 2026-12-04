@@ -8,6 +8,11 @@
 - New constructors in `TypeInfo`, `TokenStream` and `ClientMessage`.
 - `Login7` has a new field (`l7FeatureExt`).
 
+### Cancellation
+- `CMAttention`: the ATTENTION message (cancel the request in progress).
+- `getServerTokenStreams` reads every token stream of a message, including
+  an attention acknowledgment that follows the final DONE.
+
 ### TDS 7.2 - 7.4
 - `getServerTokenStreams` / `getTokenStreamsWith` parse responses of a given
   TDS version (the version in LOGINACK is followed automatically).

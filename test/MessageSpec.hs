@@ -178,6 +178,18 @@ spec = do
       let bs = runPut (putClientMessage 4096 (CMSqlBatchH (transactionHeaders 0x1122) (SqlBatch "x")))
       LB.unpack (LB.take 22 (LB.drop 8 bs)) `shouldBe`
         [22,0,0,0, 18,0,0,0, 2,0, 0x22,0x11,0,0,0,0,0,0, 1,0,0,0]
+
+  describe "ATTENTION" $ do
+    it "is a header-only packet of type 0x06" $
+      LB.unpack (runPut (putClientMessage 4096 CMAttention)) `shouldBe` [0x06, 0x01, 0,8, 0,0, 0,0]
+    it "reads an attention acknowledgment after the final DONE of a message" $ do
+      -- DONE (final, 7.4: 8-byte row count) followed by DONE with DONE_ATTN
+      let done st = LB.pack [0xfd] <> runPut (putWord16le' st >> putWord16le' 0 >> Data.Binary.Put.putWord64le 0)
+          body = done 0 <> done 0x20
+          msg = LB.pack [0x04, 0x01] <> runPut (Data.Binary.Put.putWord16be (fromIntegral (8 + LB.length body))) <> LB.pack [0,0,1,0] <> body
+      case runGetOrFail (getServerTokenStreams tdsVersion74) msg of
+        Right (_, _, TokenStreams [TSDone (Done 0 _ _), TSDone (Done 0x20 _ _)]) -> return ()
+        r -> expectationFailure (show r)
   where
     putWord8' = Data.Binary.Put.putWord8
     putWord16le' = Data.Binary.Put.putWord16le

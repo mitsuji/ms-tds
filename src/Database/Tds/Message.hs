@@ -243,6 +243,10 @@ data ClientMessage = CMPrelogin !Prelogin
                    | CMRpcRequestH !AllHeaders !RpcRequest
                    -- | FEDAUTH_TOKEN (TDS 7.4): the token (UTF-16LE) and an optional nonce
                    | CMFedAuthToken !B.ByteString !(Maybe B.ByteString)
+                   -- | ATTENTION: cancel the request in progress. The server
+                   -- answers with a DONE token whose status has the DONE_ATTN
+                   -- bit (0x0020) set.
+                   | CMAttention
                    deriving (Show)
 
 putClientMessage :: Word32 -> ClientMessage -> Put
@@ -260,6 +264,7 @@ putClientMessage ps x =
           Put.putWord32le tlen
           Put.putByteString token
           mapM_ Put.putByteString mnonce)
+        CMAttention -> (0x06, LB.empty)
   in putMessage ps pt bs
 
 getClientMessage :: Get ClientMessage
@@ -270,6 +275,7 @@ getClientMessage = do
     0x10 -> return $ CMLogin7     $ decode bs
     0x01 -> return $ CMSqlBatch   $ decode bs
     0x03 -> return $ CMRpcRequest $ decode bs
+    0x06 -> return CMAttention
     _ -> fail "getClientMessage: invalid packet type"
 
 
@@ -290,10 +296,16 @@ getServerTokenStreams :: Word32 -> Get TokenStreams
 getServerTokenStreams ver = do
   (pt,bs) <- getMessage
   case pt of
-    0x04 -> case Get.runGetOrFail (getTokenStreamsWith ver) bs of
-              Left (_,_,err) -> fail err
-              Right (_,_,x) -> return x
+    0x04 -> either fail (return . TokenStreams) $ parseAll bs
     _ -> fail "getServerTokenStreams: invalid packet type"
+  where
+    -- Usually one token stream ends the message, but an attention
+    -- acknowledgment can follow the final DONE of a cancelled request.
+    parseAll bs
+      | LB.null bs = Right []
+      | otherwise = case Get.runGetOrFail (getTokenStreamsWith ver) bs of
+          Left (_,_,err) -> Left err
+          Right (rest,_,TokenStreams xs) -> (xs <>) <$> parseAll rest
 
 getServerMessage :: ServerMessage a => Get a
 getServerMessage = do
