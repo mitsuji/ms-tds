@@ -4,7 +4,9 @@
 --
 -- In TDS 7.x the TLS handshake records are carried inside TDS PRELOGIN
 -- packets (type 0x12). Once the handshake has finished, TLS records are sent
--- and received on the socket as they are.
+-- and received on the socket as they are. Servers of the TDS 7.0 / 7.1 era may
+-- answer the handshake in TABULAR RESULT packets (type 0x04); they are
+-- accepted as well.
 --
 -- [\[MS-TDS\] 3.2.5.2 Sent TLS/SSL Negotiation Packet State](https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/d62e225b-d865-4ccc-8f73-de1ef49e30d4)
 module Database.Tds.Transport ( contextNew
@@ -13,6 +15,7 @@ module Database.Tds.Transport ( contextNew
                               , clientParamsValidating
                               , clientParamsTrustServerCertificate
                               , recvExactly
+                              , newWrappedBackend
                               ) where
 
 import Control.Exception (throwIO, ErrorCall(..))
@@ -133,8 +136,12 @@ data RecvMode = Wrapped | Raw
 -- whole flight, e.g. ClientKeyExchange + ChangeCipherSpec + Finished, in one
 -- packet). An application data record (content type 0x17) is sent as it is.
 --
--- On the receiving side, a TDS PRELOGIN packet (0x12) is unwrapped, anything
--- else is a raw TLS record (content types 0x14 - 0x17).
+-- On the receiving side, a TDS PRELOGIN packet (0x12) or TABULAR RESULT
+-- packet (0x04, older servers) is unwrapped, anything else is a raw TLS record
+-- (content types 0x14 - 0x17).
+--
+-- 'contextNewWith' uses this backend; it is exported for tests and for
+-- building a TLS context with other parameters.
 newWrappedBackend :: Socket -> IO TLS.Backend
 newWrappedBackend sock = do
   sendBuf  <- newIORef mempty
@@ -159,7 +166,7 @@ newWrappedBackend sock = do
           modifyIORef' recvBuf (<> bs)
         Wrapped -> do
           b0 <- recvExactly sock 1
-          if B.head b0 == 0x12
+          if B.head b0 == 0x12 || B.head b0 == 0x04
             then do
               rest <- recvExactly sock (headerLength - 1)
               let Header _ _ len _ _ _ = decode (LB.fromStrict (b0 <> rest))

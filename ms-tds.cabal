@@ -82,6 +82,7 @@ test-suite ms-tds-test
   default-language: Haskell2010
   other-modules:    PrimitivesSpec
                     MessageSpec
+                    TransportSpec
   build-depends:    base
                   , ms-tds
                   , binary
@@ -89,6 +90,8 @@ test-suite ms-tds-test
                   , text
                   , time
                   , uuid-types
+                  , network
+                  , tls
                   , hspec       >= 2.7  && < 2.12
                   , QuickCheck  >= 2.14 && < 2.16
   ghc-options:      -threaded -rtsopts -with-rtsopts=-N
