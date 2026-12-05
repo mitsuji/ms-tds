@@ -227,7 +227,7 @@ putLogin7 x = do
   Put.putWord32be $ l7Collation x     -- collation
 
   offs <- foldM putIndex plHLen bytes1  -- index 1st-half
-  Put.putByteString $ l7ClientMacAddr x -- mac address
+  Put.putByteString $ B.take 6 $ l7ClientMacAddr x <> B.replicate 6 0 -- mac address (6 bytes)
   foldM_ putIndex offs bytes2           -- index 2nd-half
   
 --    Put.putWord32le 0 -- SSPI long  -- TDS 7.2

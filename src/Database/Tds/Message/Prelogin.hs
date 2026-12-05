@@ -68,6 +68,7 @@ preloginOptionPayloadLength = f
     f (PLOVersion _ _ _ _)   = 1 + 1 + 4
     f (PLOEncryption _)      = 1
     f (PLOInstopt io)        = B.length io + 1
+    f (PLOThreadid Nothing)  = 0
     f (PLOThreadid _)        = 4
     f (PLOMars _)            = 1
     f (PLOTraceid _ _ _)     = 16 + 16 + 4 -- [TODO] Test
