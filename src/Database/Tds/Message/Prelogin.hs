@@ -29,7 +29,6 @@ import qualified Data.Binary.Put as Put
 import qualified Data.Binary.Get as Get
 
 import Control.Monad (forM_,foldM_)
-import Data.Foldable (maximumBy)
 
 
 
@@ -69,6 +68,7 @@ preloginOptionPayloadLength = f
     f (PLOVersion _ _ _ _)   = 1 + 1 + 4
     f (PLOEncryption _)      = 1
     f (PLOInstopt io)        = B.length io + 1
+    f (PLOThreadid Nothing)  = 0
     f (PLOThreadid _)        = 4
     f (PLOMars _)            = 1
     f (PLOTraceid _ _ _)     = 16 + 16 + 4 -- [TODO] Test
@@ -136,16 +136,25 @@ putPrelogin (Prelogin ops) = do
 getPrelogin :: Get Prelogin
 getPrelogin = do
   idcs <- getIndices
-  -- [MEMO] calc totallen from max offset
-  let (_,maxoffs,maxoffslen) = maximumBy (\(_,offs1,_) (_,offs2,_) -> compare offs1 offs2) idcs
-  let totalLen = maxoffs + maxoffslen
+  -- [MEMO] calc totallen from the end of the farthest option
   let offs0 = preloginOptionsIndexOffset idcs
-  payl <- Get.getLazyByteString $ fromIntegral $ (fromIntegral totalLen) - offs0
+      totalLen = maximum (offs0 : [ offs + len | (_,offs,len) <- idcs ])
+  payl <- Get.getLazyByteString $ fromIntegral $ totalLen - offs0
 
-  return $ Prelogin $ flip fmap idcs $ \(ot,offs,len) ->
-    Get.runGet (getOpt ot len) $ LB.drop (fromIntegral $ offs - offs0) payl
-        
+  -- [MEMO] unknown option tokens (introduced by newer servers) are skipped
+  opts <- mapM (getOptAt offs0 payl) [ x | x@(ot,_,_) <- idcs, ot <= 0x07 ]
+  return $ Prelogin opts
+
   where
+    getOptAt :: Int -> LB.ByteString -> (Word8,Int,Int) -> Get PreloginOption
+    getOptAt offs0 payl (ot,offs,len)
+      | offs < offs0 = fail "getPrelogin: invalid option offset"
+      | otherwise =
+          let bs = LB.take (fromIntegral len) $ LB.drop (fromIntegral $ offs - offs0) payl
+          in case Get.runGetOrFail (getOpt ot len) bs of
+               Left (_,_,err) -> fail $ "getPrelogin: " <> err
+               Right (_,_,x)  -> return x
+
     getIndices :: Get [(Word8,Int,Int)]
     getIndices = do
       ot <- Get.getWord8
@@ -195,6 +204,8 @@ getPrelogin = do
     
     -- [TODO] Test
     getOpt 0x07 _ = PLONonceOpt <$> Get.getByteString 32
+
+    getOpt ot _ = fail $ "getPrelogin: unknown option " <> show ot
                 
 
 

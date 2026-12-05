@@ -8,7 +8,8 @@ module Database.Tds.Primitives.Money ( Money (..)
                                      , bytesToMoney8
                                      ) where
 
-import Data.Int (Int32(..))
+import Data.Int (Int32)
+import Data.Word (Word32)
 import Data.Fixed (Fixed(..))
 import Data.Bits ((.&.),shift)
 import Database.Tds.Primitives.Fixed
@@ -22,8 +23,9 @@ bytesToMoney4 i = Money $ MkFixed $ fromIntegral i
 bytesToMoney8 :: Int32 -> Int32 -> Money
 bytesToMoney8 m l =
   let
-    m' = fromIntegral m
-    l' = fromIntegral l
+    m' = fromIntegral m :: Integer
+    -- the low half is an unsigned 32 bit value
+    l' = fromIntegral (fromIntegral l :: Word32) :: Integer
   in Money $ MkFixed $ (shift m' 32) + l'
 
 

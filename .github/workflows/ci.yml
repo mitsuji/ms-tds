@@ -1,0 +1,57 @@
+name: CI
+
+# To save Actions minutes, a push builds only the oldest and the newest GHC
+# and skips changes to documentation only; a manual run
+# (Actions > CI > Run workflow) or a pull request runs the full matrix.
+on:
+  push:
+    paths-ignore: ['docs/**', '**.md', 'LICENSE']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: GHC ${{ matrix.ghc }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ghc: ${{ fromJSON(github.event_name == 'push' && '["9.2.8", "9.12.2"]' || '["9.2.8", "9.4.8", "9.6.7", "9.8.4", "9.10.3", "9.12.2"]') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # GHC 9.2 / 9.4 link with -fuse-ld=gold, which newer runner images lack.
+      - name: Install the gold linker
+        if: startsWith(matrix.ghc, '9.2') || startsWith(matrix.ghc, '9.4')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils-gold || sudo apt-get install -y binutils
+          command -v ld.gold
+
+      - uses: haskell-actions/setup@v2
+        id: setup
+        with:
+          ghc-version: ${{ matrix.ghc }}
+          cabal-version: latest
+
+      - name: Configure
+        run: |
+          cabal update
+          cabal configure --enable-tests
+          cabal build all --dry-run
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: cabal-${{ runner.os }}-${{ matrix.ghc }}-${{ hashFiles('dist-newstyle/cache/plan.json') }}
+          restore-keys: cabal-${{ runner.os }}-${{ matrix.ghc }}-
+
+      - name: Build
+        run: cabal build all
+
+      - name: Test
+        run: cabal test all --test-show-details=direct

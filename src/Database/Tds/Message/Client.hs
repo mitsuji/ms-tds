@@ -227,7 +227,7 @@ putLogin7 x = do
   Put.putWord32be $ l7Collation x     -- collation
 
   offs <- foldM putIndex plHLen bytes1  -- index 1st-half
-  Put.putByteString $ l7ClientMacAddr x -- mac address
+  Put.putByteString $ B.take 6 $ l7ClientMacAddr x <> B.replicate 6 0 -- mac address (6 bytes)
   foldM_ putIndex offs bytes2           -- index 2nd-half
   
 --    Put.putWord32le 0 -- SSPI long  -- TDS 7.2
@@ -313,16 +313,18 @@ putRpcReqBatch (RpcReqBatchProcId pid flgs pds) = do
   mapM_ putRpcReqBatchParam pds
   
 putRpcReqBatch (RpcReqBatchProcName pn flgs pds) = do
-  Put.putWord16le $ fromIntegral $ T.length pn -- [MEMO] text length
-  Put.putByteString $ T.encodeUtf16LE pn
+  let bs = T.encodeUtf16LE pn
+  Put.putWord16le $ fromIntegral $ B.length bs `div` 2 -- [MEMO] length in UTF-16 code units
+  Put.putByteString bs
   Put.putWord16le flgs
   mapM_ putRpcReqBatchParam pds
   
 
 putRpcReqBatchParam :: RpcReqBatchParam -> Put
 putRpcReqBatchParam (RpcReqBatchParam pn sf ti val) = do
-  Put.putWord8 $ fromIntegral $ T.length pn -- [MEMO] text length
-  Put.putByteString $ T.encodeUtf16LE pn
+  let bs = T.encodeUtf16LE pn
+  Put.putWord8 $ fromIntegral $ B.length bs `div` 2 -- [MEMO] length in UTF-16 code units
+  Put.putByteString bs
   Put.putWord8 sf
   put ti
   putRawBytes ti val

@@ -371,9 +371,9 @@ getTokenStreamS = do
           return (old,new)
         _ -> do
           oldLen <- Get.getWord8
-          old <- getByteString $ oldLen * 2
+          old <- getByteString $ (fromIntegral oldLen :: Int) * 2
           newLen <- Get.getWord8
-          new <- getByteString $ newLen * 2
+          new <- getByteString $ (fromIntegral newLen :: Int) * 2
           return (old,new)
       return $ TSEnvChange envCode old new
 
@@ -417,7 +417,7 @@ getTokenStreamS = do
       interface <- Get.getWord8
       tdsVer <- Get.getWord32be
       serverLen <- Get.getWord8
-      bserver <- getByteString $ serverLen * 2
+      bserver <- getByteString $ (fromIntegral serverLen :: Int) * 2
       let
         bserver' = B.take (B.length bserver -4) bserver
         server   = T.decodeUtf16LE bserver'
@@ -458,7 +458,10 @@ getTokenStreamS = do
     getRowS :: StateT MetaData Get TokenStream
     getRowS = do
       -- [TODO] raise error when Nothing
-      Just (ColMetaData colDatas) <- (\(MetaData mcmd mamd) -> mcmd) <$> Control.Monad.State.get
+      mcmd <- (\(MetaData mcmd _) -> mcmd) <$> Control.Monad.State.get
+      colDatas <- case mcmd of
+        Just (ColMetaData cds) -> return cds
+        Nothing -> fail "getTokenStreamS.getRowS: ROW without COLMETADATA"
       datas <- lift $ mapM (getColumnData . (\(MetaColumnData _ _ ti _ _) -> ti)) colDatas
       return $ TSRow datas
         where
@@ -480,6 +483,7 @@ getTokenStreamS = do
                   TIText{}  -> return $ RCDLarge Nothing Nothing Nothing
                   TINText{} -> return $ RCDLarge Nothing Nothing Nothing
                   TIImage{} -> return $ RCDLarge Nothing Nothing Nothing
+                  _ -> fail "getTokenStreamS.getRowS: unexpected large data type"
               else do tp <- getByteString len
                       ts <- Get.getWord64le
                       dt <- getRawBytes ti
@@ -606,8 +610,8 @@ getText :: Integral a => a -> Get T.Text
 getText len = T.decodeUtf16LE <$> getByteString len
 
 getText8 :: Get T.Text
-getText8 = Get.getWord8 >>= \len -> getText $ len * 2
+getText8 = Get.getWord8 >>= \len -> getText $ (fromIntegral len :: Int) * 2
 
 getText16 :: Get T.Text
-getText16 = Get.getWord16le >>= \len -> getText $ len * 2
+getText16 = Get.getWord16le >>= \len -> getText $ (fromIntegral len :: Int) * 2
 

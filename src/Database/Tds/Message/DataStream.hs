@@ -205,6 +205,12 @@ getTypeInfo = f =<< Get.getWord8
 
     f 0x22 = TIImage <$> Get.getWord32le
 
+    f x = fail $ "getTypeInfo: unsupported data type 0x" <> showHex2 x
+
+    showHex2 :: Word8 -> String
+    showHex2 w = [hexDigit (w `div` 16), hexDigit (w `mod` 16)]
+    hexDigit d = "0123456789abcdef" !! fromIntegral d
+
 
 
 -- https://msdn.microsoft.com/en-us/library/dd358284.aspx
@@ -535,7 +541,7 @@ isIntegralN = f
 
 getIntegral :: Integral a => TypeInfo -> Get a
 getIntegral TIBit  = fromIntegral <$> Get.getWord8
-getIntegral TIInt1 = fromIntegral <$> Get.getInt8
+getIntegral TIInt1 = fromIntegral <$> Get.getWord8 -- tinyint is unsigned (0 - 255)
 getIntegral TIInt2 = fromIntegral <$> Get.getInt16le
 getIntegral TIInt4 = fromIntegral <$> Get.getInt32le
 getIntegral TIInt8 = fromIntegral <$> Get.getInt64le
@@ -548,15 +554,22 @@ getIntegral TIIntN8 = getIntegral TIInt8
 
 putIntegral :: Integral a => TypeInfo -> a -> Put
 putIntegral TIBit  i = Put.putWord8 $ fromIntegral i
-putIntegral TIInt1 i = Put.putInt8 $ fromIntegral i
-putIntegral TIInt2 i = Put.putInt16le $ fromIntegral i
-putIntegral TIInt4 i = Put.putInt32le $ fromIntegral i
-putIntegral TIInt8 i = Put.putInt64le $ fromIntegral i
+putIntegral TIInt1 i = Put.putWord8 $ inRange "tinyint" 0 255 i
+putIntegral TIInt2 i = Put.putInt16le $ inRange "smallint" (-32768) 32767 i
+putIntegral TIInt4 i = Put.putInt32le $ inRange "int" (-2147483648) 2147483647 i
+putIntegral TIInt8 i = Put.putInt64le $ inRange "bigint" (-9223372036854775808) 9223372036854775807 i
 putIntegral TIBitN  i = putIntegral TIBit i
 putIntegral TIIntN1 i = putIntegral TIInt1 i
 putIntegral TIIntN2 i = putIntegral TIInt2 i
 putIntegral TIIntN4 i = putIntegral TIInt4 i
 putIntegral TIIntN8 i = putIntegral TIInt8 i
+
+-- | A value that fits the SQL type, instead of silently wrapping it.
+inRange :: (Integral a, Num b) => String -> Integer -> Integer -> a -> b
+inRange name lo hi i
+  | n < lo || n > hi = error $ "putIntegral: " <> show n <> " is out of the range of " <> name
+  | otherwise = fromInteger n
+  where n = toInteger i
 
 
 
