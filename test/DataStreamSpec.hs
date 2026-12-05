@@ -191,6 +191,18 @@ spec = do
         mapM_ (\ti -> (toRawBytes ti (Nothing :: Maybe Int), fromRawBytes ti Nothing :: Maybe Integer)
                         `shouldBe` (Nothing, Nothing))
           [TIBitN, TIIntN1, TIIntN2, TIIntN4, TIIntN8]
+      it "accepts the bounds of every integral type" $ do
+        mapM_ (\(ti, lo, hi) -> map (roundTrip ti) [lo, hi] `shouldBe` [lo, hi])
+          [ (TIInt1, 0, 255), (TIIntN1, 0, 255), (TIInt2, -32768, 32767), (TIIntN2, -32768, 32767)
+          , (TIInt4, -2147483648, 2147483647), (TIIntN4, -2147483648, 2147483647)
+          , (TIInt8, -9223372036854775808, 9223372036854775807), (TIIntN8, -9223372036854775808, 9223372036854775807 :: Integer) ]
+      it "rejects values out of the range of the type instead of wrapping them" $ do
+        mapM_ (\(ti, v) -> shouldFail (maybe 0 LB.length (toRawBytes ti v)))
+          [ (TIInt1, 256), (TIInt1, -1), (TIIntN1, 256), (TIInt2, 32768), (TIIntN2, -32769)
+          , (TIInt4, 2147483648), (TIIntN4, -2147483649)
+          , (TIInt8, 9223372036854775808), (TIIntN8, -9223372036854775809 :: Integer) ]
+        shouldFail (maybe 0 LB.length (toRawBytes TIIntN4 (4294967296 :: Int)))
+        shouldFail (maybe 0 LB.length (toRawBytes TIIntN4 (Just 4294967296 :: Maybe Int)))
       it "rejects Nothing for a type that is not nullable" $
         shouldFail (toRawBytes TIInt4 (Nothing :: Maybe Int))
       it "rejects NULL for a non-Maybe type" $
