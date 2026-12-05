@@ -1,4 +1,5 @@
 {-# OPTIONS_HADDOCK hide #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
 -- https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/1266679d-cd6e-492a-b2b2-3a9ba004196d
 
 module Database.Tds.Primitives.Money ( Money (..)
@@ -14,8 +15,9 @@ import Data.Fixed (Fixed(..))
 import Data.Bits ((.&.),shift)
 import Database.Tds.Primitives.Fixed
 
+-- | money / smallmoney: 4 decimal places. A number (@1234.5 :: Money@).
 newtype Money = Money Fixed4
-              deriving (Show)
+              deriving (Show, Eq, Ord, Num, Fractional, Real, RealFrac)
 
 bytesToMoney4 :: Int32 -> Money
 bytesToMoney4 i = Money $ MkFixed $ fromIntegral i

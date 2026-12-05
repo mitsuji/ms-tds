@@ -7,6 +7,11 @@
 
 module Database.Tds.Message.Server ( TokenStreams (..)
                                    , TokenStream (..)
+                                   , getTokenStreamsWith
+                                   , TokenParserState
+                                   , tokenParserState
+                                   , getTokenStream
+                                   , routingInfo
                                    
                                    , AltMetaData (..)
                                    , AltRowData (..)
@@ -89,7 +94,7 @@ import Database.Tds.Message.DataStream
 
 
 
-type MCDUserType = Word16
+type MCDUserType = Word32 -- [MEMO] Word16 before TDS 7.2
 type MCDFlags = Word16
 type MCDTableName = T.Text
 type MCDColName = T.Text
@@ -101,7 +106,7 @@ data MetaColumnData = MetaColumnData !MCDUserType !MCDFlags !TypeInfo !(Maybe MC
 type RVParamOrdinal = Word16
 type RVParamName = T.Text
 type RVStatus = Word8
-type RVUserType = Word16 -- [MEMO] TDS 7.2 -> Word32
+type RVUserType = Word32 -- [MEMO] Word16 before TDS 7.2
 type RVFlags = Word16
 
 data ReturnValue = ReturnValue !RVParamOrdinal !RVParamName !RVStatus !RVUserType !RVFlags !TypeInfo !RawBytes
@@ -129,8 +134,14 @@ data Offset = Offset !OffsetIdentifier !OffsetLength
             deriving (Show)
 
 
-data MetaData = MetaData !(Maybe ColMetaData) !(Maybe AltMetaData)
+-- | Parser state: the TDS version (decides the size of some fields) and the
+-- last COLMETADATA.
+data MetaData = MetaData !Word32 !(Maybe ColMetaData) !(Maybe AltMetaData)
               deriving (Show)
+
+-- | TDS 7.2 or later
+isTds72 :: Word32 -> Bool
+isTds72 v = v >= 0x72000000
 
 
 
@@ -151,7 +162,7 @@ data ColProperty = ColProperty !CPColNum !CPTableNum !CPStatus !(Maybe CPColName
 
 type DoneStatus = Word16
 type DoneCurCmd = Word16
-type DoneRowCount = Int32 -- [MEMO] TDS 7.2 -> Word64
+type DoneRowCount = Int64 -- [MEMO] Int32 before TDS 7.2, unsigned 64bit since TDS 7.2
 data Done = Done !DoneStatus !DoneCurCmd !DoneRowCount
           deriving (Show)
 
@@ -165,7 +176,7 @@ type InfoClass = Word8
 type InfoMsgText = T.Text
 type InfoServerName = T.Text
 type InfoProcName = T.Text
-type InfoLineNumber = Word16 -- [MEMO] TDS 7.2 -> (error:Int32,info:Word32)
+type InfoLineNumber = Int32 -- [MEMO] Word16 before TDS 7.2
 data Info = Info !InfoNumber !InfoState !InfoClass !InfoMsgText !InfoServerName !InfoProcName !InfoLineNumber
           deriving (Show)
 
@@ -229,7 +240,16 @@ data TokenStream =
                  
                  -- | [\[MS-TDS\] 2.2.7.22 TABNAME](https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/140e3348-da08-409a-b6c3-f0fc9cee2d6e)
                  | TSTabName ![[T.Text]]
-                   
+
+                 -- | [\[MS-TDS\] 2.2.7.11 FEATUREEXTACK](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/2eb82f8e-11f0-46dc-b42d-27302fa4701a): (FeatureId, FeatureAckData)
+                 | TSFeatureExtAck ![(Word8, B.ByteString)]
+
+                 -- | [\[MS-TDS\] 2.2.7.12 FEDAUTHINFO](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/0e4486d6-d407-4962-9803-0c1a4d4d87ce): (FedAuthInfoID, data) (0x01: STSURL, 0x02: SPN)
+                 | TSFedAuthInfo ![(Word8, T.Text)]
+
+                 -- | [\[MS-TDS\] 2.2.7.21 SESSIONSTATE](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/626b4ab0-e8a2-4e8e-a8f5-bc7a9ec3a1ab) (raw data)
+                 | TSSessionState !B.ByteString
+
                  deriving (Show)
 
 
@@ -241,20 +261,24 @@ getTokenStreamS = do
     0xd3 -> getAltRowS
     0xa5 -> lift getColInfo
     0x81 -> getColMetaDataS
-    0xfd -> lift getDone
-    0xff -> lift getDoneInProc
-    0xfe -> lift getDoneProc
+    0xfd -> getDone
+    0xff -> getDoneInProc
+    0xfe -> getDoneProc
     0xe3 -> lift getEnvChange
-    0xaa -> lift getError
-    0xab -> lift getInfo
-    0xad -> lift getLoginAck
+    0xaa -> getError
+    0xab -> getInfo
+    0xad -> getLoginAckS
     0x78 -> lift getOffset
     0xa9 -> lift getOrder
     0x79 -> lift getReturnStatus
-    0xac -> lift getReturnValue
+    0xac -> getReturnValue
     0xd1 -> getRowS
     0xed -> lift getSSPI
     0xa4 -> lift getTabName
+    0xd2 -> getNbcRowS
+    0xae -> lift getFeatureExtAck
+    0xee -> lift getFedAuthInfo
+    0xe4 -> lift getSessionState
     _ -> lift $ getOther pt
   where
 
@@ -304,27 +328,28 @@ getTokenStreamS = do
       cols <- lift Get.getWord16le
       if cols == 0xffff
         then return $ TSColMetaData Nothing
-        else do cmd <- lift $ Just . ColMetaData <$> getColumnDatas (fromIntegral cols) 0
-                modify $ \(MetaData _ mamd) -> (MetaData cmd mamd)
+        else do ver <- getVersion
+                cmd <- lift $ Just . ColMetaData <$> getColumnDatas ver (fromIntegral cols) 0
+                modify $ \(MetaData v _ mamd) -> (MetaData v cmd mamd)
                 return $ TSColMetaData cmd
         where
-          getColumnDatas :: Int -> Int -> Get [MetaColumnData]
-          getColumnDatas max cnt =
+          getColumnDatas :: Word32 -> Int -> Int -> Get [MetaColumnData]
+          getColumnDatas ver max cnt =
             if cnt >= max
               then return []
-              else do x  <- getColumnData
-                      xs <- getColumnDatas max (cnt+1)
+              else do x  <- getColumnData ver
+                      xs <- getColumnDatas ver max (cnt+1)
                       return $ x:xs
                 
-          getColumnData :: Get MetaColumnData
-          getColumnData = do
-            userType <- Get.getWord16le
+          getColumnData :: Word32 -> Get MetaColumnData
+          getColumnData ver = do
+            userType <- getUserType ver
             flags <- Get.getWord16le
             typeInfo <- Data.Binary.get
             maybeTableName <- case typeInfo of
-              TIText{}  -> Just <$> getText16
-              TINText{} -> Just <$> getText16
-              TIImage{} -> Just <$> getText16
+              TIText{}  -> Just <$> getTableName ver
+              TINText{} -> Just <$> getTableName ver
+              TIImage{} -> Just <$> getTableName ver
               _ -> return Nothing
             col <- getText8
             
@@ -332,83 +357,65 @@ getTokenStreamS = do
 
 
 
-    getDone :: Get TokenStream
+    getDone :: StateT MetaData Get TokenStream
     getDone = do
-      status <- Get.getWord16le
-      curCmd <- Get.getWord16le
-      doneRowCount <- Get.getInt32le -- [MEMO] TDS 7.2 -> Word64
---      doneRowCount <- Get.getWord64le
-      return $ TSDone $ Done status curCmd doneRowCount
+      ver <- getVersion
+      lift $ TSDone <$> getDoneBody ver
           
-    getDoneInProc :: Get TokenStream
+    getDoneInProc :: StateT MetaData Get TokenStream
     getDoneInProc = do
-      status <- Get.getWord16le
-      curCmd <- Get.getWord16le
-      doneRowCount <- Get.getInt32le -- [MEMO] TDS 7.2 -> Word64
---      doneRowCount <- Get.getWord64le
-      return $ TSDoneInProc $ Done status curCmd doneRowCount
+      ver <- getVersion
+      lift $ TSDoneInProc <$> getDoneBody ver
           
-    getDoneProc :: Get TokenStream
+    getDoneProc :: StateT MetaData Get TokenStream
     getDoneProc = do
-      status <- Get.getWord16le
-      curCmd <- Get.getWord16le
-      doneRowCount <- Get.getInt32le -- [MEMO] TDS 7.2 -> Word64
---      doneRowCount <- Get.getWord64le
-      return $ TSDoneProc $ Done status curCmd doneRowCount
+      ver <- getVersion
+      lift $ TSDoneProc <$> getDoneBody ver
           
 
     getEnvChange :: Get TokenStream
     getEnvChange = do
-      slen  <- Get.getWord16le
-      envCode <- Get.getWord8
-      -- [TODO] to be detailed types
-      (old,new) <- case envCode of
-        0x07 -> do -- [MEMO] report SQL Collation
-          oldLen <- Get.getWord8
-          old <- getByteString oldLen
-          newLen <- Get.getWord8
-          new <- getByteString newLen
-          return (old,new)
-        _ -> do
-          oldLen <- Get.getWord8
-          old <- getByteString $ (fromIntegral oldLen :: Int) * 2
-          newLen <- Get.getWord8
-          new <- getByteString $ (fromIntegral newLen :: Int) * 2
-          return (old,new)
-      return $ TSEnvChange envCode old new
+      slen <- Get.getWord16le
+      body <- Get.getLazyByteString (fromIntegral slen)
+      case Get.runGetOrFail envChangeBody body of
+        Left (_,_,err) -> fail $ "getEnvChange: " <> err
+        Right (_,_,x) -> return x
+      where
+        -- [MS-TDS 2.2.7.9] ENVCHANGE
+        envChangeBody :: Get TokenStream
+        envChangeBody = do
+          envCode <- Get.getWord8
+          (new,old) <- case envCode of
+            _ | envCode `elem` [1,2,3,4,5,6,13,19] -> -- B_VARCHAR (length in characters)
+                  (,) <$> getBVarChar <*> getBVarChar
+            15 -> -- L_VARBYTE, 0x00
+                  (,) <$> (Get.getWord32le >>= getByteString) <*> getBVarByte
+            20 -> -- routing: USHORT length + data, 0x0000
+                  (,) <$> (Get.getWord16le >>= getByteString) <*> (Get.getWord16le >>= getByteString)
+            _ | envCode <= 18 -> -- B_VARBYTE
+                  (,) <$> getBVarByte <*> getBVarByte
+            _ -> (\bs -> (LB.toStrict bs, mempty)) <$> Get.getRemainingLazyByteString
+          return $ TSEnvChange envCode new old
+
+        getBVarChar = Get.getWord8 >>= \len -> getByteString ((fromIntegral len :: Int) * 2)
+        getBVarByte = Get.getWord8 >>= getByteString
 
 
-    
-    getError :: Get TokenStream
-    getError = do
-      slen  <- Get.getWord16le
-      number <- Get.getInt32le
-      state <- Get.getWord8
-      mclass <- Get.getWord8
-      message <- getText16
-      server <- getText8
-      process <- getText8
-
-      line <- Get.getWord16le -- [MEMO] TDS 7.2 -> Int32
---      line <- Get.getInt32le
-          
-      return $ TSError $ Info number state mclass message server process line
+    getError :: StateT MetaData Get TokenStream
+    getError = getVersion >>= \ver -> lift (TSError <$> getInfoBody ver)
 
 
-    getInfo :: Get TokenStream
-    getInfo = do
-      slen  <- Get.getWord16le
-      number <- Get.getInt32le
-      state <- Get.getWord8
-      mclass <- Get.getWord8
-      message <- getText16
-      server <- getText8
-      process <- getText8
+    getInfo :: StateT MetaData Get TokenStream
+    getInfo = getVersion >>= \ver -> lift (TSInfo <$> getInfoBody ver)
 
-      line <- Get.getWord16le -- [MEMO] TDS 7.2 -> Word32
---      line <- Get.getWord32le
-          
-      return $ TSInfo $ Info number state mclass message server process line
+    -- the server talks the version in LOGINACK from here on
+    getLoginAckS :: StateT MetaData Get TokenStream
+    getLoginAckS = do
+      x <- lift getLoginAck
+      case x of
+        TSLoginAck _ ver _ _ -> modify $ \(MetaData _ cmd amd) -> MetaData ver cmd amd
+        _ -> return ()
+      return x
 
 
     getLoginAck :: Get TokenStream
@@ -442,28 +449,54 @@ getTokenStreamS = do
       val <- Get.getInt32le
       return $ TSReturnStatus val
 
-    getReturnValue :: Get TokenStream
+    getReturnValue :: StateT MetaData Get TokenStream
     getReturnValue = do
-      po <- Get.getWord16le
-      pn <- getText8
-      st <- Get.getWord8
-      ut <- Get.getWord16le -- [MEMO] TDS 7.2 -> Word32
---      ut <- Get.getWord32le
-      fl <- Get.getWord16le
-      ti <- Data.Binary.get
-      vl <- getRawBytes ti
-      return $ TSReturnValue $ ReturnValue po pn st ut fl ti vl
+      ver <- getVersion
+      lift $ do
+        po <- Get.getWord16le
+        pn <- getText8
+        st <- Get.getWord8
+        ut <- getUserType ver
+        fl <- Get.getWord16le
+        ti <- Data.Binary.get
+        vl <- getRawBytes ti
+        return $ TSReturnValue $ ReturnValue po pn st ut fl ti vl
 
 
     getRowS :: StateT MetaData Get TokenStream
     getRowS = do
       -- [TODO] raise error when Nothing
-      mcmd <- (\(MetaData mcmd _) -> mcmd) <$> Control.Monad.State.get
-      colDatas <- case mcmd of
-        Just (ColMetaData cds) -> return cds
-        Nothing -> fail "getTokenStreamS.getRowS: ROW without COLMETADATA"
-      datas <- lift $ mapM (getColumnData . (\(MetaColumnData _ _ ti _ _) -> ti)) colDatas
+      colDatas <- currentColumns "ROW"
+      datas <- lift $ mapM (getRowColumnData . (\(MetaColumnData _ _ ti _ _) -> ti)) colDatas
       return $ TSRow datas
+
+    -- | NBCROW: a null bitmap followed by the non-null values. Returned as 'TSRow'.
+    getNbcRowS :: StateT MetaData Get TokenStream
+    getNbcRowS = do
+      colDatas <- currentColumns "NBCROW"
+      let n = length colDatas
+      bitmap <- lift $ Get.getByteString ((n + 7) `div` 8)
+      let isNull i = (B.index bitmap (i `div` 8) `shift` negate (i `mod` 8)) .&. 1 == 1
+      datas <- lift $ mapM (\(i, MetaColumnData _ _ ti _ _) ->
+                              if isNull i then return (nullColumn ti) else getRowColumnData ti)
+                           (zip [0..] colDatas)
+      return $ TSRow datas
+        where
+          nullColumn ti = case ti of
+            TIText{}  -> RCDLarge Nothing Nothing Nothing
+            TINText{} -> RCDLarge Nothing Nothing Nothing
+            TIImage{} -> RCDLarge Nothing Nothing Nothing
+            _ -> RCDOrdinal Nothing
+
+    currentColumns :: String -> StateT MetaData Get [MetaColumnData]
+    currentColumns tn = do
+      mcmd <- (\(MetaData _ mcmd _) -> mcmd) <$> Control.Monad.State.get
+      case mcmd of
+        Just (ColMetaData cds) -> return cds
+        Nothing -> fail $ "getTokenStreamS: " <> tn <> " without COLMETADATA"
+
+    getRowColumnData :: TypeInfo -> Get RowColumnData
+    getRowColumnData = getColumnData
         where
           getColumnData :: TypeInfo -> Get RowColumnData
           getColumnData ti = do
@@ -526,6 +559,40 @@ getTokenStreamS = do
 
       
       
+    getFeatureExtAck :: Get TokenStream
+    getFeatureExtAck = TSFeatureExtAck <$> f
+      where
+        f = do
+          fid <- Get.getWord8
+          if fid == 0xff
+            then return []
+            else do len <- Get.getWord32le
+                    dat <- getByteString len
+                    ((fid, dat) :) <$> f
+
+    getFedAuthInfo :: Get TokenStream
+    getFedAuthInfo = do
+      len <- Get.getWord32le
+      body <- getByteString len
+      case Get.runGetOrFail (infos body) (LB.fromStrict body) of
+        Left (_,_,err) -> fail $ "getFedAuthInfo: " <> err
+        Right (_,_,x) -> return $ TSFedAuthInfo x
+      where
+        infos body = do
+          cnt <- Get.getWord32le
+          mapM (\_ -> do
+                   iid <- Get.getWord8
+                   dlen <- Get.getWord32le
+                   offs <- Get.getWord32le
+                   let dat = B.take (fromIntegral dlen) $ B.drop (fromIntegral offs) body
+                   return (iid, T.decodeUtf16LE dat)
+               ) [1..cnt]
+
+    getSessionState :: Get TokenStream
+    getSessionState = do
+      len <- Get.getWord32le
+      TSSessionState <$> getByteString len
+
     getOther :: Word8 -> Get TokenStream
     getOther pt = do
       case pt of
@@ -585,10 +652,9 @@ newtype TokenStreams = TokenStreams [TokenStream]
 
 
 
+-- | Parse token streams of TDS 7.1 (the version 'Database.Tds.Message.Client.tdsVersion' requests)
 getTokenStreams :: Get TokenStreams
-getTokenStreams = do
-  rs <- (evalStateT getTokenStreamsS) (MetaData Nothing Nothing)
-  return $ TokenStreams rs
+getTokenStreams = getTokenStreamsWith 0x71000001
 
 
 putTokenStreams :: TokenStreams -> Put
@@ -615,3 +681,82 @@ getText8 = Get.getWord8 >>= \len -> getText $ (fromIntegral len :: Int) * 2
 getText16 :: Get T.Text
 getText16 = Get.getWord16le >>= \len -> getText $ (fromIntegral len :: Int) * 2
 
+
+
+
+getVersion :: StateT MetaData Get Word32
+getVersion = (\(MetaData v _ _) -> v) <$> Control.Monad.State.get
+
+getUserType :: Word32 -> Get Word32
+getUserType ver | isTds72 ver = Get.getWord32le
+                | otherwise   = fromIntegral <$> Get.getWord16le
+
+getDoneBody :: Word32 -> Get Done
+getDoneBody ver = do
+  status <- Get.getWord16le
+  curCmd <- Get.getWord16le
+  rowCount <- if isTds72 ver
+              then fromIntegral <$> Get.getWord64le
+              else fromIntegral <$> Get.getInt32le
+  return $ Done status curCmd rowCount
+
+getInfoBody :: Word32 -> Get Info
+getInfoBody ver = do
+  _len <- Get.getWord16le
+  number <- Get.getInt32le
+  state <- Get.getWord8
+  mclass <- Get.getWord8
+  message <- getText16
+  server <- getText8
+  process <- getText8
+  line <- if isTds72 ver
+          then Get.getInt32le
+          else fromIntegral <$> Get.getWord16le
+  return $ Info number state mclass message server process line
+
+
+-- | Parse the token streams of a server response sent with the given TDS
+-- version (LOGINACK changes the version for the rest of the response).
+getTokenStreamsWith :: Word32 -> Get TokenStreams
+getTokenStreamsWith ver =
+  TokenStreams <$> evalStateT getTokenStreamsS (MetaData ver Nothing Nothing)
+
+
+-- | State of an incremental token parser: the TDS version and the last
+-- COLMETADATA (needed to read rows).
+newtype TokenParserState = TokenParserState MetaData
+
+-- | The state at the start of a response, for the given TDS version.
+tokenParserState :: Word32 -> TokenParserState
+tokenParserState ver = TokenParserState (MetaData ver Nothing Nothing)
+
+-- | Read one token. Use it to process a response token by token (for
+-- example rows as they arrive) instead of reading the whole response with
+-- 'getTokenStreamsWith'.
+getTokenStream :: TokenParserState -> Get (TokenStream, TokenParserState)
+getTokenStream (TokenParserState m) = fmap TokenParserState <$> runStateT getTokenStreamS m
+
+
+-- | The new value of a routing ENVCHANGE (type 20): (port, alternate server).
+routingInfo :: ECNewValue -> Maybe (Word16, T.Text)
+routingInfo bs = case Get.runGetOrFail f (LB.fromStrict bs) of
+  Right (_,_,x) -> Just x
+  Left _ -> Nothing
+  where
+    f = do
+      protocol <- Get.getWord8
+      if protocol /= 0 then fail "routingInfo: unknown protocol" else return ()
+      port <- Get.getWord16le
+      server <- getText16
+      return (port, server)
+
+
+-- | Table name of a text / ntext / image column: a single US_VARCHAR before
+-- TDS 7.2, a multi-part name (NumParts + US_VARCHARs) since TDS 7.2.
+-- The parts are joined with ".".
+getTableName :: Word32 -> Get T.Text
+getTableName ver
+  | isTds72 ver = do
+      n <- Get.getWord8
+      T.intercalate (T.pack ".") <$> mapM (const getText16) [1..n]
+  | otherwise = getText16
