@@ -182,7 +182,7 @@ spec = do
 
   describe "unsupported tokens" $
     it "fail instead of crashing" $
-      mapM_ (\t -> shouldFailToDecode ([t, 0, 0, 0, 0] <> doneFinal)) [0x88, 0xd3, 0xae, 0xee, 0xd2, 0xe4, 0x01, 0x02]
+      mapM_ (\t -> shouldFailToDecode ([t, 0, 0, 0, 0] <> doneFinal)) [0x88, 0xd3, 0x01, 0x02]
 
   describe "messages" $ do
     it "reads a server message split into several packets" $ do

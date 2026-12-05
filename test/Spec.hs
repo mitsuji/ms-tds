@@ -6,6 +6,7 @@ import qualified ClientSpec
 import qualified DataStreamSpec
 import qualified MessageSpec
 import qualified PrimitivesSpec
+import qualified Tds74Spec
 import qualified TlsSpec
 import qualified TokenSpec
 import qualified TransportSpec
@@ -17,5 +18,6 @@ main = hspec $ do
   describe "Client messages" ClientSpec.spec
   describe "Message" MessageSpec.spec
   describe "Tokens and packets" TokenSpec.spec
+  describe "TDS 7.2 - 7.4" Tds74Spec.spec
   describe "Transport" TransportSpec.spec
   describe "TLS" TlsSpec.spec

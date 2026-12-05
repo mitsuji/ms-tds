@@ -91,3 +91,20 @@ spec = do
     (r, ok) <- withTlsServer True $ \sock -> contextNewStrict sock (clientParamsTrustServerCertificate "localhost") >>= pingPong
     either (Left . show) Right r `shouldBe` Right "pong"
     ok `shouldBe` True
+  it "accepts a certificate issued by a trusted private CA" $ do
+    (r, ok) <- withTlsServer False $ \sock -> clientParamsValidatingWithCA ["test/data/ca.pem"] "localhost" Nothing >>= contextNewWith sock >>= pingPong
+    either (Left . show) Right r `shouldBe` Right "pong"
+    ok `shouldBe` True
+  it "checks the name in the certificate (HostNameInCertificate)" $ do
+    (r, _) <- withTlsServer False $ \sock -> clientParamsValidatingWithCA ["test/data/ca.pem"] "localhost" (Just "other.example") >>= contextNewWith sock >>= pingPong
+    isRight r `shouldBe` False
+    (r', _) <- withTlsServer False $ \sock -> clientParamsValidatingWithCA ["test/data/ca.pem"] "127.0.0.1" (Just "localhost") >>= contextNewWith sock >>= pingPong
+    either (Left . show) Right r' `shouldBe` Right "pong"
+  it "validates the certificate with TDS 8.0 strict encryption (TLS 1.3)" $ do
+    (r, ok) <- withTlsServer True $ \sock -> do
+      ctx <- clientParamsValidatingWithCA ["test/data/ca.pem"] "localhost" Nothing >>= contextNewStrict sock
+      pong <- pingPong ctx
+      Just v <- fmap TLS.infoVersion <$> TLS.contextGetInformation ctx
+      return (pong, show v)
+    either (Left . show) Right r `shouldBe` Right ("pong", show TLS.TLS13)
+    ok `shouldBe` True
