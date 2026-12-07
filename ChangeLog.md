@@ -3,6 +3,8 @@
 ## 0.5.0.0
 
 Revision 1 on Hackage (also 0.4.1.0): allow template-haskell 2.24 (GHC 9.14).
+Revision 2 on Hackage: allow tls 2.2 - 2.6 and crypton-x509-store /
+crypton-x509-system 1.7 - 1.10.
 
 TDS 7.2 - 7.4 (SQL Server 2008 - 2022, Azure SQL), TDS 8.0 strict
 encryption, Microsoft Entra ID tokens, cancellation and streaming.
