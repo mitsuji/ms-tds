@@ -10,7 +10,9 @@
   `ByteString` still gives the raw bytes. Writing text still sends the
   Unicode types.
 - New module `Database.Tds.Primitives.CodePage` (`collationCodePage`,
-  `decodeCodePage`), also exported from `Database.Tds.Message`.
+  `decodeCodePage`). It is not exported from `Database.Tds.Message`, so
+  that modules importing that one whole with their own functions of these
+  names (HDBC-mssql 0.1, persistent-mssql 0.1) still build.
 - Depends on `containers`.
 
 ## 0.5.0.0

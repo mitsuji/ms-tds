@@ -154,8 +154,6 @@ module Database.Tds.Message ( -- * Client Message
                             , Collation (..)
                             , Collation32 (..)
                             , SortId (..)
-                            , collationCodePage
-                            , decodeCodePage
 
                               
                             -- * Prelogin
@@ -195,7 +193,6 @@ import Database.Tds.Primitives.Null
 import Database.Tds.Primitives.Decimal
 import Database.Tds.Primitives.Money
 import Database.Tds.Primitives.Collation
-import Database.Tds.Primitives.CodePage (collationCodePage, decodeCodePage)
 
 import Database.Tds.Message.Header
 import Database.Tds.Message.DataStream
