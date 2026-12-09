@@ -45,6 +45,7 @@ import Database.Tds.Primitives.DateTime
 import Database.Tds.Primitives.Float
 import Database.Tds.Primitives.Decimal
 import Database.Tds.Primitives.Collation
+import Database.Tds.Primitives.CodePage (collationCodePage, decodeCodePage)
 
 import Data.Maybe (fromJust)
 
@@ -920,6 +921,43 @@ withValidText' tn = f
 withValidText = withValidText' "Text"
 withValidString = withValidText' "String"
 
+-- | The types read as text: also the non-Unicode ones of a collation
+-- (@char@, @varchar@, @text@), decoded with its code page.
+withValidTextFrom' :: String -> TypeInfo -> (TypeInfo -> a) -> a
+withValidTextFrom' tn = f
+  where
+    f :: TypeInfo -> (TypeInfo -> a) -> a
+    f ti@(TIBigChar _ _) g = g ti
+    f ti@(TIBigVarChar _ _) g = g ti
+    f ti@(TIText _ _) g = g ti
+    f ti g = withValidText' tn ti g
+
+withValidTextFrom = withValidTextFrom' "Text"
+withValidStringFrom = withValidTextFrom' "String"
+
+-- | The text of a value of a text type: UTF-16 for the Unicode types, the
+-- code page of the collation for the others.
+decodeText :: TypeInfo -> B.ByteString -> T.Text
+decodeText ti bs = case ti of
+  TIBigChar _ c -> codePage c
+  TIBigVarChar _ c -> codePage c
+  TIText _ c -> codePage c
+  _ -> T.decodeUtf16LE bs
+  where
+    codePage c = let cp = collationCodePage c
+                 in case decodeCodePage cp bs of
+                      Just t -> t
+                      Nothing -> error $ "Text.fromRawBytes: code page " <> show cp <> " is not available"
+
+decodeLazyText :: TypeInfo -> LB.ByteString -> LT.Text
+decodeLazyText ti bs = case ti of
+  TIBigChar{} -> strict
+  TIBigVarChar{} -> strict
+  TIText{} -> strict
+  _ -> LT.decodeUtf16LE bs
+  where
+    strict = LT.fromStrict (decodeText ti (LB.toStrict bs))
+
 
 
 runGet :: Get a -> LB.ByteString -> a
@@ -1007,8 +1045,8 @@ instance Data B.ByteString where
   toRawBytes ti bs = withValidByteString ti $ \_ -> Just $ LB.fromStrict bs
 
 instance Data T.Text where
-  fromRawBytes ti (Just bs) = withValidText ti $ \_ -> T.decodeUtf16LE $ LB.toStrict bs
-  fromRawBytes ti Nothing = withValidText ti $ \_ -> error "Text.fromRawBytes: Null value is not convertible to Text"
+  fromRawBytes ti (Just bs) = withValidTextFrom ti $ \vt -> decodeText vt $ LB.toStrict bs
+  fromRawBytes ti Nothing = withValidTextFrom ti $ \_ -> error "Text.fromRawBytes: Null value is not convertible to Text"
   toRawBytes ti t = withValidText ti $ \_ -> Just $ LB.fromStrict $ T.encodeUtf16LE t
 
 instance Data LB.ByteString where
@@ -1017,13 +1055,13 @@ instance Data LB.ByteString where
   toRawBytes ti bs = withValidByteString ti $ \_ -> Just bs
 
 instance Data LT.Text where
-  fromRawBytes ti (Just bs) = withValidText ti $ \_ -> LT.decodeUtf16LE bs
-  fromRawBytes ti Nothing = withValidText ti $ \_ -> error "Text.fromRawBytes: Null value is not convertible to Text"
+  fromRawBytes ti (Just bs) = withValidTextFrom ti $ \vt -> decodeLazyText vt bs
+  fromRawBytes ti Nothing = withValidTextFrom ti $ \_ -> error "Text.fromRawBytes: Null value is not convertible to Text"
   toRawBytes ti t = withValidText ti $ \_ -> Just $ LT.encodeUtf16LE t
 
 instance Data String where
-  fromRawBytes ti (Just bs) = withValidString ti $ \_ -> LT.unpack $ LT.decodeUtf16LE bs
-  fromRawBytes ti Nothing = withValidString ti $ \_ -> error "String.fromRawBytes: Null value is not convertible to String"
+  fromRawBytes ti (Just bs) = withValidStringFrom ti $ \vt -> LT.unpack $ decodeLazyText vt bs
+  fromRawBytes ti Nothing = withValidStringFrom ti $ \_ -> error "String.fromRawBytes: Null value is not convertible to String"
   toRawBytes ti s = withValidString ti $ \_ -> Just $ LT.encodeUtf16LE $ LT.pack s
 
 
@@ -1097,7 +1135,7 @@ instance Data (Maybe B.ByteString) where
   toRawBytes ti bs = withValidByteString ti $ \_ -> LB.fromStrict <$> bs
   
 instance Data (Maybe T.Text) where
-  fromRawBytes ti rb = withValidText ti $ \_ -> T.decodeUtf16LE . LB.toStrict <$> rb 
+  fromRawBytes ti rb = withValidTextFrom ti $ \vt -> decodeText vt . LB.toStrict <$> rb
   toRawBytes ti t = withValidText ti $ \_ -> LB.fromStrict . T.encodeUtf16LE <$> t
 
 instance Data (Maybe LB.ByteString) where
@@ -1105,11 +1143,11 @@ instance Data (Maybe LB.ByteString) where
   toRawBytes ti bs = withValidByteString ti $ \_ -> bs
   
 instance Data (Maybe LT.Text) where
-  fromRawBytes ti rb = withValidText ti $ \_ -> LT.decodeUtf16LE <$> rb 
+  fromRawBytes ti rb = withValidTextFrom ti $ \vt -> decodeLazyText vt <$> rb
   toRawBytes ti t = withValidText ti $ \_ -> LT.encodeUtf16LE <$> t
 
 instance Data (Maybe String) where
-  fromRawBytes ti rb = withValidString ti $ \_ -> LT.unpack . LT.decodeUtf16LE <$> rb 
+  fromRawBytes ti rb = withValidStringFrom ti $ \vt -> LT.unpack . decodeLazyText vt <$> rb
   toRawBytes ti s = withValidString ti $ \_ -> LT.encodeUtf16LE . LT.pack <$> s
 
 

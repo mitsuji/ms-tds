@@ -18,7 +18,8 @@ import Data.Binary.Put (runPut)
 import Data.Binary.Get (runGet)
 import Data.Fixed (Fixed(..))
 import Data.Int (Int16, Int32, Int64)
-import Data.Word (Word8)
+import Data.Word (Word8, byteSwap32)
+import Control.Monad (forM_)
 import Data.Time (UTCTime(..), fromGregorian, secondsToDiffTime, picosecondsToDiffTime)
 import qualified Data.UUID.Types as UUID
 
@@ -321,8 +322,27 @@ spec = do
         (fromRawBytes (TINVarChar 10 col) Nothing :: Maybe T.Text) `shouldBe` Nothing
         (fromRawBytes (TINText 10 col) Nothing :: Maybe String) `shouldBe` Nothing
         toRawBytes (TINVarChar 10 col) (Nothing :: Maybe LT.Text) `shouldBe` Nothing
-      it "rejects NULL for a non-Maybe type and the non-Unicode types" $ do
+      it "rejects NULL for a non-Maybe type, and the non-Unicode types to write" $ do
         shouldFail (T.length (fromRawBytes (TINVarChar 10 col) Nothing :: T.Text))
         shouldFail (toRawBytes (TIBigVarChar 10 col) ("a" :: T.Text))
+        shouldFail (T.length (fromRawBytes (TIVarChar 10) (Just "a") :: T.Text))
+      it "reads the non-Unicode types in the code page of the collation" $ do
+        -- the LCID and flags (little endian on the wire) and the sort id
+        let coll le sortId = Collation (byteSwap32 le) sortId
+            latin1 = coll 0x00d00409 52      -- SQL_Latin1_General_CP1_CI_AS
+            japanese = coll 0x00d00411 0     -- Japanese_CI_AS
+            utf8 = coll 0x04d00409 0         -- Latin1_General_100_CI_AS_SC_UTF8
+            sjis = Just (LB.pack [0x82, 0xa0, 0x93, 0xfa])
+        forM_ [TIBigVarChar 10 japanese, TIBigChar 10 japanese, TIText 16 japanese] $ \ti -> do
+          (fromRawBytes ti sjis :: T.Text) `shouldBe` "あ日"
+          (fromRawBytes ti sjis :: LT.Text) `shouldBe` "あ日"
+          (fromRawBytes ti sjis :: String) `shouldBe` "あ日"
+          (fromRawBytes ti sjis :: Maybe T.Text) `shouldBe` Just "あ日"
+          (fromRawBytes ti sjis :: Maybe LT.Text) `shouldBe` Just "あ日"
+          (fromRawBytes ti sjis :: Maybe String) `shouldBe` Just "あ日"
+          (fromRawBytes ti Nothing :: Maybe T.Text) `shouldBe` Nothing
+        (fromRawBytes (TIBigVarChar 10 latin1) (Just (LB.pack [0x63, 0x61, 0x66, 0xe9, 0x80])) :: T.Text) `shouldBe` "caf\xe9\x20ac"
+        (fromRawBytes (TIBigVarChar 10 utf8) (Just (LB.pack [0xe6, 0x97, 0xa5])) :: T.Text) `shouldBe` "日"
+        (fromRawBytes (TIBigVarChar 0xffff japanese) (Just (LB.pack [])) :: T.Text) `shouldBe` ""
   where
     diffSeconds a b = utctDayTime a - utctDayTime b + fromIntegral (fromEnum (utctDay a) - fromEnum (utctDay b)) * 86400

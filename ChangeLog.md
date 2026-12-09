@@ -1,5 +1,20 @@
 # Changelog for ms-tds
 
+## 0.5.1.0
+
+- `char`, `varchar` and `text` columns can be read as `Text`, lazy `Text`
+  and `String` (and their `Maybe`), decoded in the code page of the
+  collation of the column (the SQL sort order, the UTF-8 flag, or the
+  locale of a Windows collation). Before, only the Unicode types (`nchar`,
+  `nvarchar`, `ntext`) could be read as text; the others were rejected.
+  `ByteString` still gives the raw bytes. Writing text still sends the
+  Unicode types.
+- New module `Database.Tds.Primitives.CodePage` (`collationCodePage`,
+  `decodeCodePage`). It is not exported from `Database.Tds.Message`, so
+  that modules importing that one whole with their own functions of these
+  names (HDBC-mssql 0.1, persistent-mssql 0.1) still build.
+- Depends on `containers`.
+
 ## 0.5.0.0
 
 Revision 1 on Hackage (also 0.4.1.0): allow template-haskell 2.24 (GHC 9.14).
