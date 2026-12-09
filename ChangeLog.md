@@ -2,6 +2,9 @@
 
 ## 0.5.1.0
 
+Non-Unicode strings (`char`, `varchar`, `text`) as text. The API is
+unchanged except for the additions below.
+
 - `char`, `varchar` and `text` columns can be read as `Text`, lazy `Text`
   and `String` (and their `Maybe`), decoded in the code page of the
   collation of the column (the SQL sort order, the UTF-8 flag, or the
@@ -13,6 +16,8 @@
   `decodeCodePage`). It is not exported from `Database.Tds.Message`, so
   that modules importing that one whole with their own functions of these
   names (HDBC-mssql 0.1, persistent-mssql 0.1) still build.
+- The code pages are made by GHC (iconv on POSIX systems). A non-ASCII
+  value in a code page that is not available on the system is an error.
 - Depends on `containers`.
 
 ## 0.5.0.0
