@@ -19,6 +19,7 @@ unchanged except for the additions below.
 - The code pages are made by GHC (iconv on POSIX systems). A non-ASCII
   value in a code page that is not available on the system is an error.
 - Depends on `containers`.
+- Tested with GHC 9.14.
 
 ## 0.5.0.0
 
