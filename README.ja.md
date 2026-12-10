@@ -1,110 +1,66 @@
 # ms-tds: TDS Protocol implemented in Haskell
 
-このライブラリは Microsoft SQL Server などで使用されているTSD (Tabular Data Stream) プロトコルのHaskellによる実装です。
+このライブラリは Microsoft SQL Server / Azure SQL で使用されている TDS (Tabular Data Stream) プロトコルの Haskell による実装です。
+
+[mssql-simple](https://github.com/mitsuji/mssql-simple) のプロトコル層です。
+通常のアプリケーションでは mssql-simple (または HDBC-mssql / persistent-mssql) を使ってください。
+ms-tds を直接使うのは、メッセージそのものを扱いたいとき (独自クライアント、プロキシ、プロトコルツール、テストなど) です。
+
+**ドキュメント:** <https://mitsuji.github.io/mssql-simple/ja/ms-tds.html>
+([English](https://mitsuji.github.io/mssql-simple/ms-tds.html))
+
+
+## 特徴
+
+* ODBC 非依存、Haskell だけで実装
+
+* [binary](https://hackage.haskell.org/package/binary)
+  パッケージ対応のデータ型として実装 (`Data.Binary.Put` / `Data.Binary.Get`)
+
+* TDS 7.1 - 7.4 (SQL Server 2000 SP1 以降、Azure SQL)。
+  mssql-simple は既定で TDS 7.4 (SQL Server 2012 以降) を要求
+
+* ログイン時のみの TLS、接続全体の TLS、TDS 8.0 の strict 暗号化
+  (`Database.Tds.Transport`)
+
+* FeatureExt 付きの LOGIN7、FEDAUTH (Microsoft Entra ID のアクセストークン)
+
+* SQL バッチと RPC リクエスト (ALL_HEADERS、テーブル値パラメーター)、ATTENTION (キャンセル)
+
+* 応答のトークンストリーム。まとめて読むことも、パケット単位・トークン単位で読むこと (ストリーミング) もできます
+
+* PLP (`varchar(max)` など)、`xml`、`sql_variant`、
+  `date` / `time` / `datetime2` / `datetimeoffset`、`money`、`decimal` などのデータ型。
+  非 Unicode 文字列は照合順序のコードページでデコード
+
+* SQL Server 2022 と Azure SQL Database でテスト (mssql-simple の CI を通じて)
+
+
+## 未実装
+
+* クライアントメッセージのデコード: `getLogin7`、`getSqlBatch`、`getRpcRequest`
+  (サーバーを実装する場合に必要)
+
+* トークンストリームのエンコード: `putTokenStreams`
+
+* ALTMETADATA / ALTROW トークン (`COMPUTE BY`。SQL Server 2012 で廃止)
+
+* MARS、SSPI (Windows 統合認証)、Bulk Load、分散トランザクション
 
 
 ## 関連プロジェクト
 
 * [mssql-simple](https://github.com/mitsuji/mssql-simple)
-  : SQL Server client library implemented in Haskell  
-  https://github.com/mitsuji/mssql-simple
-  
+  : Haskell で実装された SQL Server クライアントライブラリ
+
+* [mssql-simple-entra](https://github.com/mitsuji/mssql-simple/tree/master/mssql-simple-entra)
+  : mssql-simple の Microsoft Entra ID 認証
+
+* [HDBC-mssql](https://github.com/mitsuji/HDBC-mssql)
+  : HDBC ドライバー (HRR からも利用)
+
+* [persistent-mssql](https://github.com/mitsuji/persistent-mssql)
+  : persistent バックエンド
+
 * [mssql-simple-example](https://github.com/mitsuji/mssql-simple-example)
-  : Usage example of mssql-simple  
-  https://github.com/mitsuji/mssql-simple-example
-
-
-## 特徴
-
-* ODBC 非依存
-
-* Haskell だけで実装 (他の言語・環境のライブラリ 非依存)
-
-* ログイン時の暗号化に対応
-
-* [binary](http://hackage.haskell.org/package/binary)
-  パッケージ対応のデータ型として実装  
-
-* Client library、Server library 両方の実装を想定
-
-* 7.1 Revision 1 対応 (SQL Server 2000 SP1 以降)
-
-* SQL Server 2008 R2, SQL Server 2014 でテスト
-
-
-
-## Todo
-
-* Write tests
-  * Write general tests
-  * Test legacy data types
-
-
-* Implement data types
-  * AltMetaData
-  * AltRow
-
-
-* Implement [Binary.put](http://hackage.haskell.org/package/binary-0.10.0.0/docs/Data-Binary.html#v:put)
-  interface of
-  * TokenStreams
-
-
-* Implement [Binary.get](http://hackage.haskell.org/package/binary-0.10.0.0/docs/Data-Binary.html#v:get)
-  interface of
-  * Login7
-  * SqlBatch
-  * RpcRequest
-
-
-* Implement more detailed types
-  * Collation(DataStream)
-  * GUID(Prelogin,DataStream)
-  * NONCE(Prelogin)
-  * TimeStamp(RCDlarge)
-  * Login7: TDS Version
-  * Login7: client program version
-  * Login7: timezone
-  * Login7: language
-  * TSEnvChange: Type
-  * TSLoginAck: Interface
-  * TSReturnValue: Status
-
-
-* Implement Flag interfaces
-  * Header status
-  * PLOEncryption
-  * PLOMars
-  * Login7 flag1
-  * Login7 flag2
-  * Login7 sql type
-  * Login7 flag3
-  * RpcReqBatchProcId OptionFlags
-  * RpcReqBatchPhrocName OptionFlags
-  * RpcReqBatchParam StatusFlag
-  * AltMetaDta Flags
-  * MetaColumnData Flags
-  * TSDone status
-  * TSDoneInProc status
-  * TSDoneProc status
-  * TSReturnValue Flags
-
-
-* ETC
-  * Encrypt entire connection support
-  * Mars support
-  * SSPI support
-  * FedAuth support
-  * TDS protocol versions other than 7.1
-
-  * Attention  
-    https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/dc28579f-49b1-4a78-9c5f-63fbda002d2e
-  
-  * Bulk Load  
-    https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/88176081-df75-4b24-bcfb-4c16ff03cbfa
-
-  * Distributed Transaction  
-    https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/b4b78564-5440-4fc0-b5ef-c9e1925aaefe
-
-
-
+  : mssql-simple の使用例

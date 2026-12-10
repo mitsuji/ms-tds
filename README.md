@@ -1,112 +1,69 @@
 # ms-tds: TDS Protocol implemented in Haskell
 
-This library is a Haskell implementation of the Tabular Data Stream (TSD) protocol
-used by Microsoft SQL Server and others.
+This library is a Haskell implementation of the Tabular Data Stream (TDS) protocol
+used by Microsoft SQL Server and Azure SQL.
+
+It is the protocol layer of [mssql-simple](https://github.com/mitsuji/mssql-simple).
+Most applications should use mssql-simple (or HDBC-mssql / persistent-mssql) instead;
+use ms-tds directly when you need the messages themselves
+(a custom client, a proxy, a protocol tool or tests).
+
+**Documentation:** <https://mitsuji.github.io/mssql-simple/ms-tds.html>
+([日本語](https://mitsuji.github.io/mssql-simple/ja/ms-tds.html))
+
+
+## Features
+
+* ODBC independent, implemented only in Haskell
+
+* Message types compatible with the
+  [binary](https://hackage.haskell.org/package/binary) package
+  (`Data.Binary.Put` / `Data.Binary.Get`)
+
+* TDS 7.1 - 7.4 (SQL Server 2000 SP1 and later, Azure SQL);
+  mssql-simple requests TDS 7.4 (SQL Server 2012 and later) by default
+
+* TLS for the login only, for the whole connection, and TDS 8.0 strict encryption
+  (`Database.Tds.Transport`)
+
+* LOGIN7 with FeatureExt, FEDAUTH (Microsoft Entra ID access tokens)
+
+* SQL batch and RPC requests (ALL_HEADERS, table-valued parameters), ATTENTION (cancellation)
+
+* Token streams of responses, read whole or packet by packet / token by token (streaming)
+
+* Data types including PLP (`varchar(max)` etc.), `xml`, `sql_variant`,
+  `date` / `time` / `datetime2` / `datetimeoffset`, `money`, `decimal`;
+  non-Unicode strings decoded in the code page of the collation
+
+* Tested with SQL Server 2022 and Azure SQL Database (through the CI of mssql-simple)
+
+
+## Not implemented
+
+* Decoding of client messages: `getLogin7`, `getSqlBatch`, `getRpcRequest`
+  (a server implementation would need these)
+
+* Encoding of token streams: `putTokenStreams`
+
+* ALTMETADATA / ALTROW tokens (`COMPUTE BY`, removed from SQL Server 2012)
+
+* MARS, SSPI (Windows integrated authentication), Bulk Load, distributed transactions
 
 
 ## Related projects
 
 * [mssql-simple](https://github.com/mitsuji/mssql-simple)
-  : SQL Server client library implemented in Haskell  
-  https://github.com/mitsuji/mssql-simple
-  
+  : SQL Server client library implemented in Haskell
+
+* [mssql-simple-entra](https://github.com/mitsuji/mssql-simple/tree/master/mssql-simple-entra)
+  : Microsoft Entra ID authentication for mssql-simple
+
+* [HDBC-mssql](https://github.com/mitsuji/HDBC-mssql)
+  : HDBC driver (also used by HRR)
+
+* [persistent-mssql](https://github.com/mitsuji/persistent-mssql)
+  : persistent backend
+
 * [mssql-simple-example](https://github.com/mitsuji/mssql-simple-example)
-  : Usage example of mssql-simple  
-  https://github.com/mitsuji/mssql-simple-example
-
-
-## Advantage
-
-* ODBC independent
-
-* Implemented only with Haskell (Independent of other languages ​​and environments)
-
-* Supports encryption at login
-
-* Implemented as
-  [binary](http://hackage.haskell.org/package/binary)
-  package compatible data types
-
-* Intended for use in both Client library and Server library implementations
-
-* 7.1 Revision 1 (SQL Server 2000 SP1 and later)
-
-* Tested with SQL Server 2008 R2, SQL Server 2014
-
-
-
-## Todo
-
-* Write tests
-  * Write general tests
-  * Test legacy data types
-
-
-* Implement data types
-  * AltMetaData
-  * AltRow
-
-
-* Implement [Binary.put](http://hackage.haskell.org/package/binary-0.10.0.0/docs/Data-Binary.html#v:put)
-  interface of
-  * TokenStreams
-
-
-* Implement [Binary.get](http://hackage.haskell.org/package/binary-0.10.0.0/docs/Data-Binary.html#v:get)
-  interface of
-  * Login7
-  * SqlBatch
-  * RpcRequest
-
-
-* Implement more detailed types
-  * Collation(DataStream)
-  * GUID(Prelogin,DataStream)
-  * NONCE(Prelogin)
-  * TimeStamp(RCDlarge)
-  * Login7: TDS Version
-  * Login7: client program version
-  * Login7: timezone
-  * Login7: language
-  * TSEnvChange: Type
-  * TSLoginAck: Interface
-  * TSReturnValue: Status
-
-
-* Implement Flag interfaces
-  * Header status
-  * PLOEncryption
-  * PLOMars
-  * Login7 flag1
-  * Login7 flag2
-  * Login7 sql type
-  * Login7 flag3
-  * RpcReqBatchProcId OptionFlags
-  * RpcReqBatchPhrocName OptionFlags
-  * RpcReqBatchParam StatusFlag
-  * AltMetaDta Flags
-  * MetaColumnData Flags
-  * TSDone status
-  * TSDoneInProc status
-  * TSDoneProc status
-  * TSReturnValue Flags
-
-
-* ETC
-  * Encrypt entire connection support
-  * Mars support
-  * SSPI support
-  * FedAuth support
-  * TDS protocol versions other than 7.1
-
-  * Attention  
-    https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/dc28579f-49b1-4a78-9c5f-63fbda002d2e
-  
-  * Bulk Load  
-    https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/88176081-df75-4b24-bcfb-4c16ff03cbfa
-
-  * Distributed Transaction  
-    https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/b4b78564-5440-4fc0-b5ef-c9e1925aaefe
-
-
-
+  : Usage example of mssql-simple
