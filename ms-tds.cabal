@@ -4,7 +4,7 @@ version:             0.5.1.0
 synopsis:            TDS Protocol implemented in Haskell
 description:         Please see the README on GitHub at <https://github.com/mitsuji/ms-tds#readme>
 category:            Database
-homepage:            https://github.com/mitsuji/ms-tds#readme
+homepage:            https://mitsuji.github.io/mssql-simple/ms-tds.html
 bug-reports:         https://github.com/mitsuji/ms-tds/issues
 author:              Takamasa Mitsuji
 maintainer:          tkms@mitsuji.org
