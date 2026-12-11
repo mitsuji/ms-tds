@@ -1,5 +1,16 @@
 # Changelog for ms-tds
 
+## 0.5.2.0
+
+Bulk load. The API is unchanged except for the additions below.
+
+- `BulkLoad`, `BulkColumn`, `putBulkLoadMessage`: the bulk load message
+  (packet type 0x07) sent after an `INSERT BULK` statement: COLMETADATA,
+  ROW and DONE tokens. PLP values are sent with an unknown total length, as
+  SQL Server requires in a bulk load.
+- `encodeCodePage` (`Database.Tds.Primitives.CodePage`): encode text in the
+  code page of a collation; `Nothing` when a character is not in it.
+
 ## 0.5.1.0
 
 Non-Unicode strings (`char`, `varchar`, `text`) as text. The API is

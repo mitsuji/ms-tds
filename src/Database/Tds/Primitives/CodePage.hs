@@ -9,6 +9,7 @@
 module Database.Tds.Primitives.CodePage
   ( collationCodePage
   , decodeCodePage
+  , encodeCodePage
   ) where
 
 import Data.Bits ((.&.), shiftR)
@@ -137,24 +138,50 @@ cp1258High =
   , 0x00f8, 0x00f9, 0x00fa, 0x00fb, 0x00fc, 0x01b0, 0x20ab, 0x00ff
   ]
 
+-- | Encode text in a code page (for @char@ / @varchar@ / @text@ values of a
+-- collation). 'Nothing' when the code page is not available on this system
+-- or a character has no byte sequence in it.
+encodeCodePage :: Int -> T.Text -> Maybe B.ByteString
+encodeCodePage 65001 t = Just (TE.encodeUtf8 t)
+encodeCodePage cp t
+  | T.all (< '\x80') t = Just (TE.encodeUtf8 t)  -- ASCII: the same in these code pages
+  | otherwise = case encodingWith "" cp of
+      Just enc -> unsafePerformIO $ do
+        r <- try $ GF.withCStringLen enc (T.unpack t) B.packCStringLen >>= evaluate
+        return $ either (\ex -> const Nothing (ex :: SomeException)) Just r
+      Nothing | cp == 1258 -> B.pack <$> mapM enc1258 (T.unpack t)
+              | otherwise -> Nothing
+  where
+    enc1258 c | c < '\x80' = Just (toEnum (fromEnum c))
+              | otherwise = M.lookup c high1258
+{-# NOINLINE encodeCodePage #-}
+
+high1258 :: M.Map Char Word8
+high1258 = M.fromList [ (toEnum (fromIntegral u), b) | (b, u) <- zip [0x80 ..] cp1258High, u /= 0xfffd ]
+
 dropNul :: String -> String
 dropNul s = case reverse s of
   '\0' : r -> reverse r
   _ -> s
 
--- | The encodings made so far (Nothing: not available on this system).
-encodings :: IORef (M.Map Int (Maybe TextEncoding))
+-- | The encodings made so far, by suffix and code page (Nothing: not
+-- available on this system).
+encodings :: IORef (M.Map (String, Int) (Maybe TextEncoding))
 encodings = unsafePerformIO (newIORef M.empty)
 {-# NOINLINE encodings #-}
 
+-- | For decoding: invalid bytes do not fail.
 encoding :: Int -> Maybe TextEncoding
-encoding cp = unsafePerformIO $ do
+encoding = encodingWith "//TRANSLIT"
+
+encodingWith :: String -> Int -> Maybe TextEncoding
+encodingWith suffix cp = unsafePerformIO $ do
   m <- readIORef encodings
-  case M.lookup cp m of
+  case M.lookup (suffix, cp) m of
     Just e -> return e
     Nothing -> do
-      r <- try (mkTextEncoding ("CP" ++ show cp ++ "//TRANSLIT") >>= evaluate)
+      r <- try (mkTextEncoding ("CP" ++ show cp ++ suffix) >>= evaluate)
       let e = either (\ex -> const Nothing (ex :: SomeException)) Just r
-      atomicModifyIORef' encodings (\m' -> (M.insert cp e m', ()))
+      atomicModifyIORef' encodings (\m' -> (M.insert (suffix, cp) e m', ()))
       return e
-{-# NOINLINE encoding #-}
+{-# NOINLINE encodingWith #-}

@@ -51,6 +51,10 @@ module Database.Tds.Message.Client ( Login7
                                    , StatusFlag (..)
                                    , TvpTypeName (..)
 
+                                   , BulkLoad (..)
+                                   , BulkColumn (..)
+                                   , putBulkLoad
+
                                    , AllHeaders (..)
                                    , StreamHeader (..)
                                    , transactionHeaders
@@ -75,7 +79,7 @@ import qualified Data.Binary.Get as Get
 
 import Data.Bits ((.&.),(.|.),xor,shift)
 
-import Control.Monad (foldM,foldM_)
+import Control.Monad (foldM,foldM_,when)
 import Data.List (intersperse)
 
 import Database.Tds.Message.Prelogin
@@ -409,6 +413,60 @@ instance Binary RpcRequest where
 
 
 
+
+
+-- | [\[MS-TDS\] 2.2.6.1 Bulk Load BCP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/88176081-df75-4b24-bcfb-4c16ff03cbfa):
+-- the data of an @INSERT BULK@ statement, sent after the statement. The
+-- columns (the same names and types as in the statement) and the rows.
+data BulkLoad = BulkLoad ![BulkColumn] ![[RawBytes]]
+              deriving (Show)
+
+-- | A column of a bulk load: name, flags and type. The flags (as in the
+-- COLMETADATA of the table: 0x0001 nullable, ...) and the type must be those
+-- of the column of the table.
+data BulkColumn = BulkColumn !T.Text !Word16 !TypeInfo
+                deriving (Show)
+
+-- | Encode a bulk load for a TDS version (the sizes of the user type and of
+-- the row count differ before TDS 7.2): a COLMETADATA token, a ROW token for
+-- each row and a DONE token.
+putBulkLoad :: Word32 -> BulkLoad -> Put
+putBulkLoad ver (BulkLoad cols rows) = do
+  -- COLMETADATA
+  Put.putWord8 0x81
+  Put.putWord16le $ fromIntegral $ length cols
+  mapM_ (\(BulkColumn name flags ti) -> do
+           if tds72 then Put.putWord32le 0 else Put.putWord16le 0 -- UserType
+           Put.putWord16le flags
+           put ti
+           -- TableName of text / ntext / image: none (TDS 7.2+: no parts)
+           when (isLob ti) $ if tds72 then Put.putWord8 0 else Put.putWord16le 0
+           putBVarChar name
+        ) cols
+  -- ROW
+  mapM_ (\vals -> do
+           Put.putWord8 0xd1
+           sequence_ $ zipWith putValue tis vals
+        ) rows
+  -- DONE
+  Put.putWord8 0xfd
+  Put.putWord16le 0 -- Status
+  Put.putWord16le 0 -- CurCmd
+  if tds72 then Put.putWord64le 0 else Put.putWord32le 0 -- DoneRowCount
+  where
+    tds72 = ver >= 0x72000000
+    tis = [ ti | BulkColumn _ _ ti <- cols ]
+    -- PLP values with an unknown total length (as SqlClient sends them)
+    putValue ti (Just bs) | isPLP ti = do
+      Put.putWord64le 0xfffffffffffffffe
+      mapM_ (\c -> Put.putWord32le (fromIntegral (B.length c)) >> Put.putByteString c) $ filter (not . B.null) $ LB.toChunks bs
+      Put.putWord32le 0
+    putValue ti v = putRawBytes ti v
+    isLob ti = case ti of
+      TIText _ _ -> True
+      TINText _ _ -> True
+      TIImage _ -> True
+      _ -> False
 
 
 -- | [\[MS-TDS\] 2.2.5.3 ALL_HEADERS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/e17e54ae-0fac-48b7-b8a8-c267b2a5f8f8)

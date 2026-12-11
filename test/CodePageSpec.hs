@@ -44,3 +44,20 @@ spec = do
       decodeCodePage 1258 (B.pack [0xd0, 0xf4, 0x6e, 0x67, 0x80]) `shouldBe` Just "Đông€"
     it "replaces invalid bytes" $
       decodeCodePage 932 (B.pack [0x41, 0x82]) `shouldBe` Just "A\xfffd"
+
+  describe "encodeCodePage" $ do
+    it "encodes Shift_JIS (CP932)" $
+      encodeCodePage 932 "日本語" `shouldBe` Just (B.pack [0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea])
+    it "encodes UTF-8" $
+      encodeCodePage 65001 "日\x1F600" `shouldBe` Just "\xe6\x97\xa5\xf0\x9f\x98\x80"
+    it "encodes ASCII in any code page" $
+      encodeCodePage 932 "abc" `shouldBe` Just "abc"
+    it "encodes CP1252 and CP1258" $ do
+      encodeCodePage 1252 "é€" `shouldBe` Just (B.pack [0xe9, 0x80])
+      encodeCodePage 1258 "Đông€" `shouldBe` Just (B.pack [0xd0, 0xf4, 0x6e, 0x67, 0x80])
+    it "fails on a character that is not in the code page" $ do
+      encodeCodePage 932 "a\x1F600" `shouldBe` Nothing
+      encodeCodePage 1252 "\x3042" `shouldBe` Nothing
+      encodeCodePage 1258 "\x3042" `shouldBe` Nothing
+    it "round-trips with decodeCodePage" $
+      (encodeCodePage 936 "中文" >>= decodeCodePage 936) `shouldBe` Just "中文"

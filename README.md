@@ -28,7 +28,8 @@ use ms-tds directly when you need the messages themselves
 
 * LOGIN7 with FeatureExt, FEDAUTH (Microsoft Entra ID access tokens)
 
-* SQL batch and RPC requests (ALL_HEADERS, table-valued parameters), ATTENTION (cancellation)
+* SQL batch and RPC requests (ALL_HEADERS, table-valued parameters), ATTENTION (cancellation),
+  bulk load (`INSERT BULK`)
 
 * Token streams of responses, read whole or packet by packet / token by token (streaming)
 
@@ -48,7 +49,7 @@ use ms-tds directly when you need the messages themselves
 
 * ALTMETADATA / ALTROW tokens (`COMPUTE BY`, removed from SQL Server 2012)
 
-* MARS, SSPI (Windows integrated authentication), Bulk Load, distributed transactions
+* MARS, SSPI (Windows integrated authentication), distributed transactions
 
 
 ## Related projects

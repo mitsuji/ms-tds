@@ -9,7 +9,8 @@ import qualified Data.Text as T
 import Data.Binary (encode, get)
 import Data.Binary.Get (runGetOrFail)
 
-import Data.Binary.Get (runGet, getWord32le, getWord16le, getWord8, skip)
+import Data.Binary.Get (runGet, getWord32le, getWord16le, getWord16be, getWord8, skip)
+import Data.Word (Word8)
 import Data.Binary.Put (runPut)
 import qualified Data.Binary.Put
 import Data.Bits ((.&.))
@@ -33,6 +34,40 @@ doneFinal = B.pack [0xfd, 0,0, 0,0, 0,0,0,0]
 
 spec :: Spec
 spec = do
+  describe "putBulkLoadMessage" $ do
+    let coll = Collation 0x0904d000 0x34
+        cols = [BulkColumn "id" 0x0008 TIInt4, BulkColumn "n" 0x0009 (TINVarChar 0xffff coll)]
+        rows = [[Just "\x01\x00\x00\x00", Just "a\x00"], [Just "\x02\x00\x00\x00", Nothing]]
+        body ver = LB.drop 8 $ runPut (putBulkLoadMessage 4096 ver (BulkLoad cols rows))
+    it "is a message of packet type 0x07" $ do
+      let bs = runPut (putBulkLoadMessage 4096 tdsVersion74 (BulkLoad cols rows))
+      LB.take 2 bs `shouldBe` LB.pack [0x07, 0x01]
+    it "TDS 7.4: COLMETADATA (4 byte UserType), ROW (PLP of unknown length), DONE (8 byte count)" $
+      body tdsVersion74 `shouldBe` LB.concat
+        [ LB.pack [0x81, 2,0]
+        , LB.pack [0,0,0,0, 0x08,0x00, 0x38, 2], "i\0d\0"
+        , LB.pack [0,0,0,0, 0x09,0x00, 0xe7, 0xff,0xff, 0x09,0x04,0xd0,0x00,0x34, 1], "n\0"
+        , LB.pack [0xd1, 1,0,0,0, 0xfe,0xff,0xff,0xff,0xff,0xff,0xff,0xff, 2,0,0,0], "a\0", LB.pack [0,0,0,0]
+        , LB.pack [0xd1, 2,0,0,0, 0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff]
+        , LB.pack [0xfd, 0,0, 0,0, 0,0,0,0,0,0,0,0] ]
+    it "TDS 7.1: 2 byte UserType and 4 byte row count" $ do
+      let b = body tdsVersion71
+      LB.take 9 b `shouldBe` LB.pack [0x81, 2,0, 0,0, 0x08,0x00, 0x38, 2]
+      LB.drop (LB.length b - 9) b `shouldBe` LB.pack [0xfd, 0,0, 0,0, 0,0,0,0]
+    it "splits a large load into packets" $ do
+      let many = replicate 2000 [Just "\x01\x00\x00\x00", Just "a\x00"]
+          bs = runPut (putBulkLoadMessage 512 tdsVersion74 (BulkLoad cols many))
+          packet = do
+            h <- getWord8
+            st <- getWord8
+            len <- fromIntegral <$> getWord16be
+            skip (len - 4)
+            if st .&. 1 == 1 then return [(h, len)] else ((h, len) :) <$> packet
+          packets = runGet packet bs :: [(Word8, Int)]
+      length packets `shouldSatisfy` (> 1)
+      all ((== 0x07) . fst) packets `shouldBe` True
+      all ((<= 512) . snd) packets `shouldBe` True
+
   describe "COLMETADATA" $ do
     it "decodes a column name longer than 127 characters" $ do
       let name = B.concat (replicate 130 "a\0")
