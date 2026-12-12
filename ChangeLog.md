@@ -8,7 +8,9 @@ Bulk load. The API is unchanged except for the additions below.
   (packet type 0x07) sent after an `INSERT BULK` statement: COLMETADATA,
   ROW and DONE tokens. PLP values are sent with an unknown total length, as
   SQL Server requires in a bulk load; text / ntext / image values with a
-  text pointer and a timestamp.
+  text pointer and a timestamp. The type and the flags of each
+  `BulkColumn` must be those of the column of the table (as a
+  `SELECT TOP 0` gives them), or the server rejects the load (error 4816).
 - `encodeCodePage` (`Database.Tds.Primitives.CodePage`): encode text in the
   code page of a collation; `Nothing` when a character is not in it.
 
