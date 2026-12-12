@@ -54,6 +54,25 @@ spec = do
       let b = body tdsVersion71
       LB.take 9 b `shouldBe` LB.pack [0x81, 2,0, 0,0, 0x08,0x00, 0x38, 2]
       LB.drop (LB.length b - 9) b `shouldBe` LB.pack [0xfd, 0,0, 0,0, 0,0,0,0]
+    it "text / image: an empty TableName, a text pointer and a timestamp before the data, NULL as an empty text pointer" $ do
+      let lob = [BulkColumn "t" 0x0009 (TIText 0x7fffffff coll), BulkColumn "im" 0x0009 (TIImage 0x7fffffff)]
+          ptr = LB.pack (16 : replicate 24 0xff)
+          b ver = LB.drop 8 $ runPut (putBulkLoadMessage 4096 ver (BulkLoad lob [[Just "ab", Just "\x01"], [Nothing, Nothing]]))
+          rows = LB.concat
+            [ LB.pack [0xd1], ptr, LB.pack [2,0,0,0], "ab", ptr, LB.pack [1,0,0,0, 1]
+            , LB.pack [0xd1, 0, 0] ]
+      b tdsVersion74 `shouldBe` LB.concat
+        [ LB.pack [0x81, 2,0]
+        , LB.pack [0,0,0,0, 0x09,0x00, 0x23, 0xff,0xff,0xff,0x7f, 0x09,0x04,0xd0,0x00,0x34, 0,0, 1], "t\0"
+        , LB.pack [0,0,0,0, 0x09,0x00, 0x22, 0xff,0xff,0xff,0x7f, 0,0, 2], "i\0m\0"
+        , rows
+        , LB.pack [0xfd, 0,0, 0,0, 0,0,0,0,0,0,0,0] ]
+      b tdsVersion71 `shouldBe` LB.concat
+        [ LB.pack [0x81, 2,0]
+        , LB.pack [0,0, 0x09,0x00, 0x23, 0xff,0xff,0xff,0x7f, 0x09,0x04,0xd0,0x00,0x34, 0,0, 1], "t\0"
+        , LB.pack [0,0, 0x09,0x00, 0x22, 0xff,0xff,0xff,0x7f, 0,0, 2], "i\0m\0"
+        , rows
+        , LB.pack [0xfd, 0,0, 0,0, 0,0,0,0] ]
     it "splits a large load into packets" $ do
       let many = replicate 2000 [Just "\x01\x00\x00\x00", Just "a\x00"]
           bs = runPut (putBulkLoadMessage 512 tdsVersion74 (BulkLoad cols many))

@@ -439,8 +439,10 @@ putBulkLoad ver (BulkLoad cols rows) = do
            if tds72 then Put.putWord32le 0 else Put.putWord16le 0 -- UserType
            Put.putWord16le flags
            put ti
-           -- TableName of text / ntext / image: none (TDS 7.2+: no parts)
-           when (isLob ti) $ if tds72 then Put.putWord8 0 else Put.putWord16le 0
+           -- TableName of text / ntext / image: an empty US_VARCHAR
+           -- (a single US_VARCHAR even since TDS 7.2, unlike the COLMETADATA
+           -- sent by the server, which has NumParts)
+           when (isLob ti) $ Put.putWord16le 0
            putBVarChar name
         ) cols
   -- ROW
@@ -461,6 +463,16 @@ putBulkLoad ver (BulkLoad cols rows) = do
       Put.putWord64le 0xfffffffffffffffe
       mapM_ (\c -> Put.putWord32le (fromIntegral (B.length c)) >> Put.putByteString c) $ filter (not . B.null) $ LB.toChunks bs
       Put.putWord32le 0
+    -- text / ntext / image: a text pointer and a timestamp (any value:
+    -- 0xff as SqlClient sends), then the length and the data; NULL is an
+    -- empty text pointer
+    putValue ti v | isLob ti = case v of
+      Nothing -> Put.putWord8 0
+      Just bs -> do
+        Put.putWord8 16
+        Put.putByteString (B.replicate 24 0xff) -- text pointer (16), timestamp (8)
+        Put.putWord32le (fromIntegral (LB.length bs))
+        Put.putLazyByteString bs
     putValue ti v = putRawBytes ti v
     isLob ti = case ti of
       TIText _ _ -> True
