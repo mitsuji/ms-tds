@@ -2,6 +2,7 @@ module Database.Tds.Message ( -- * Client Message
                               ClientMessage (..)
                             , getClientMessage
                             , putClientMessage
+                            , putBulkLoadMessage
                               
                             -- ** Login
                             , Login7
@@ -51,6 +52,10 @@ module Database.Tds.Message ( -- * Client Message
                             , ParamName (..)
                             , StatusFlag (..)
                             , TvpTypeName (..)
+
+                            -- ** Bulk Load
+                            , BulkLoad (..)
+                            , BulkColumn (..)
 
                             , AllHeaders (..)
                             , StreamHeader (..)
@@ -283,6 +288,11 @@ putClientMessage ps x =
           mapM_ Put.putByteString mnonce)
         CMAttention -> (0x06, LB.empty)
   in putMessage ps pt bs
+
+-- | The bulk load message (packet type 0x07), sent after an @INSERT BULK@
+-- statement: the packet size, the TDS version (as in LOGINACK) and the data.
+putBulkLoadMessage :: Word32 -> Word32 -> BulkLoad -> Put
+putBulkLoadMessage ps ver b = putMessage ps 0x07 (Put.runPut (putBulkLoad ver b))
 
 getClientMessage :: Get ClientMessage
 getClientMessage = do

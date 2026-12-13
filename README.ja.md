@@ -25,7 +25,8 @@ ms-tds を直接使うのは、メッセージそのものを扱いたいとき 
 
 * FeatureExt 付きの LOGIN7、FEDAUTH (Microsoft Entra ID のアクセストークン)
 
-* SQL バッチと RPC リクエスト (ALL_HEADERS、テーブル値パラメーター)、ATTENTION (キャンセル)
+* SQL バッチと RPC リクエスト (ALL_HEADERS、テーブル値パラメーター)、ATTENTION (キャンセル)、
+  バルクロード (`INSERT BULK`)
 
 * 応答のトークンストリーム。まとめて読むことも、パケット単位・トークン単位で読むこと (ストリーミング) もできます
 
@@ -45,7 +46,7 @@ ms-tds を直接使うのは、メッセージそのものを扱いたいとき 
 
 * ALTMETADATA / ALTROW トークン (`COMPUTE BY`。SQL Server 2012 で廃止)
 
-* MARS、SSPI (Windows 統合認証)、Bulk Load、分散トランザクション
+* MARS、SSPI (Windows 統合認証)、分散トランザクション
 
 
 ## 関連プロジェクト
