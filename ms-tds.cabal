@@ -71,7 +71,7 @@ library
                   , time               >= 1.11 && < 1.15
                   , uuid-types         >= 1.0.5 && < 1.1
   if flag(crypton)
-    build-depends:  tls                 >= 1.7 && < 2.7
+    build-depends:  tls                 >= 1.7 && < 2.8
                   , crypton-x509-store  >= 1.6 && < 1.11
                   , crypton-x509-system >= 1.6 && < 1.11
   else
