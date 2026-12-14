@@ -8,6 +8,7 @@ module Database.Tds.Primitives.DateTime ( bytesToUtc4
 
                                         , timeLength
                                         , getDate
+                                        , dateOfDays
                                         , putDate
                                         , getTime
                                         , putTime
@@ -21,7 +22,7 @@ module Database.Tds.Primitives.DateTime ( bytesToUtc4
 import Data.Word (Word16(..),Word32(..))
 import Data.Int (Int32(..))
 
-import Data.Word (Word8)
+import Data.Word (Word8, Word64)
 import Data.Int (Int16)
 import Data.Bits (shiftL,shiftR,(.&.),(.|.))
 import qualified Data.ByteString as B
@@ -34,7 +35,7 @@ import qualified Data.Binary.Put as Put
 import Data.Time (UTCTime(..),Day,TimeOfDay,LocalTime(..),ZonedTime(..),TimeZone(..)
                  ,minutesToTimeZone,timeToTimeOfDay,timeOfDayToTime
                  ,localTimeToUTC,utcToLocalTime,utc)
-import Data.Time.Calendar (addDays,diffDays,fromGregorian)
+import Data.Time.Calendar (Day(..),addDays,diffDays,fromGregorian)
 
 bytesToUtc4 :: Word16 -> Word16 -> UTCTime
 bytesToUtc4 wday wmin =
@@ -89,14 +90,25 @@ day1 = fromGregorian 1 1 1
 getUIntLE :: Int -> Get Integer
 getUIntLE n = do
   bs <- Get.getByteString n
-  return $ B.foldr (\b acc -> acc `shiftL` 8 .|. fromIntegral b) 0 bs
+  -- at most 5 bytes (time(7)): a Word64 holds them
+  let w = B.foldr' (\b acc -> acc `shiftL` 8 .|. fromIntegral b) (0 :: Word64) bs
+  return $! toInteger w
 
 putUIntLE :: Int -> Integer -> Put
 putUIntLE n i = mapM_ (\k -> Put.putWord8 $ fromIntegral $ (i `shiftR` (8*k)) .&. 0xff) [0..n-1]
 
 -- | date: the number of days since 0001-01-01 (3 bytes).
 getDate :: Get Day
-getDate = (\d -> addDays d day1) <$> getUIntLE 3
+getDate = do
+  b0 <- Get.getWord8
+  b1 <- Get.getWord8
+  b2 <- Get.getWord8
+  return $! dateOfDays (fromIntegral b0 .|. fromIntegral b1 `shiftL` 8 .|. fromIntegral b2 `shiftL` 16)
+
+-- | The date of a number of days since 0001-01-01.
+dateOfDays :: Int -> Day
+dateOfDays n = ModifiedJulianDay (fromIntegral n + mjdDay1)
+  where mjdDay1 = -678575 -- toModifiedJulianDay (fromGregorian 1 1 1)
 
 putDate :: Day -> Put
 putDate d = putUIntLE 3 $ diffDays d day1
