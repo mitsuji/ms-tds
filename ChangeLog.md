@@ -1,5 +1,23 @@
 # Changelog for ms-tds
 
+## 0.5.3.0
+
+Faster decoding of rows. The API is unchanged except for the addition below.
+
+- The bytes of a value are taken from the input with `getByteString`
+  instead of `getLazyByteString` (the same bytes, without the bookkeeping
+  of lazy chunks).
+- `int`, `bigint`, `smallint`, `tinyint`, `bit` and `date` values are read
+  from their bytes without a `Get` when converted (`fromRawBytes` of `Int`,
+  `Integer`, `Day`), and `date` is computed on an `Int` instead of an
+  `Integer`.
+- `dateOfDays` (`Database.Tds.Primitives.DateTime`): the date of a number of
+  days since 0001-01-01.
+
+Reading 300,024 rows of 6 columns with mssql-simple went from about 990 ms
+to about 410 ms (with mssql-simple 0.7.6.1; see the benchmarks of
+mssql-simple).
+
 ## 0.5.2.0
 
 Bulk load. The API is unchanged except for the additions below.
