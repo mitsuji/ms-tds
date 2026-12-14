@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# OPTIONS_HADDOCK hide #-}
 {-# LANGUAGE FlexibleInstances #-}
 -- Stream Types:    https://msdn.microsoft.com/en-us/library/dd303435.aspx
@@ -20,6 +21,8 @@ import Control.Applicative((<$>),(<*>))
 
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as LB
+import qualified Data.ByteString.Unsafe as B (unsafeIndex)
+import Data.Bits (shiftL, (.|.))
 
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
@@ -417,48 +420,52 @@ getRawBytes :: TypeInfo -> Get RawBytes
 getRawBytes ti | isPLP ti = getPLP
 getRawBytes ti = f ti
   where
+    -- a slice of the input, as getLazyByteString gives, without its
+    -- per-chunk bookkeeping (a value is never longer than a few KB here)
+    bytes :: Int -> Get LB.ByteString
+    bytes n = LB.fromStrict <$> Get.getByteString n
 
     get8n :: Get RawBytes
     get8n = do
       len <- Get.getWord8
       if len == 0
         then return Nothing
-        else Just <$> (Get.getLazyByteString $ fromIntegral len)
+        else Just <$> (bytes $ fromIntegral len)
     
     get8s :: Get RawBytes
     get8s = do
       len <- Get.getWord8
       if len == 0xff
         then return Nothing
-        else Just <$> (Get.getLazyByteString $ fromIntegral len)
+        else Just <$> (bytes $ fromIntegral len)
     
     get16s :: Get RawBytes
     get16s = do
       len <- Get.getWord16le
       if len == 0xffff
         then return Nothing
-        else Just <$> (Get.getLazyByteString $ fromIntegral len)
+        else Just <$> (bytes $ fromIntegral len)
     
     get32s :: Get RawBytes
     get32s = do
       len <- Get.getWord32le
       if len == 0xffffffff
         then return Nothing
-        else Just <$> (Get.getLazyByteString $ fromIntegral len)
+        else Just <$> (bytes $ fromIntegral len)
 
     f :: TypeInfo -> Get RawBytes
     f TINull      = return Nothing
-    f TIBit       = Just <$> Get.getLazyByteString 1
-    f TIInt1      = Just <$> Get.getLazyByteString 1
-    f TIInt2      = Just <$> Get.getLazyByteString 2
-    f TIInt4      = Just <$> Get.getLazyByteString 4
-    f TIInt8      = Just <$> Get.getLazyByteString 8
-    f TIMoney4    = Just <$> Get.getLazyByteString 4
-    f TIMoney8    = Just <$> Get.getLazyByteString 8
-    f TIDateTime4 = Just <$> Get.getLazyByteString 4
-    f TIDateTime8 = Just <$> Get.getLazyByteString 8
-    f TIFlt4      = Just <$> Get.getLazyByteString 4
-    f TIFlt8      = Just <$> Get.getLazyByteString 8
+    f TIBit       = Just <$> bytes 1
+    f TIInt1      = Just <$> bytes 1
+    f TIInt2      = Just <$> bytes 2
+    f TIInt4      = Just <$> bytes 4
+    f TIInt8      = Just <$> bytes 8
+    f TIMoney4    = Just <$> bytes 4
+    f TIMoney8    = Just <$> bytes 8
+    f TIDateTime4 = Just <$> bytes 4
+    f TIDateTime8 = Just <$> bytes 8
+    f TIFlt4      = Just <$> bytes 4
+    f TIFlt8      = Just <$> bytes 8
 
     f TIBitN  = get8n
     f TIIntN1 = get8n
@@ -497,7 +504,7 @@ getRawBytes ti = f ti
       len <- Get.getWord32le
       if len == 0
         then return Nothing
-        else Just <$> (Get.getLazyByteString $ fromIntegral len)
+        else Just <$> (bytes $ fromIntegral len)
 
     f TIDate = get8n
     f (TITime _) = get8n
@@ -995,13 +1002,34 @@ instance Data Bool where
   fromRawBytes ti Nothing = withValidBool ti $ \_ -> error "Bool.fromRawBytes: Null value is not convertible to Bool"
   toRawBytes ti b = withValidBool ti $ \vt -> Just $ runPutBool vt b
 
+-- | An integer of its bytes, read directly (no 'Get') when the length is the
+-- one of the type: rows hold many of them.
+integralFromBytes :: Integral a => TypeInfo -> LB.ByteString -> a
+integralFromBytes vt lbs = case (width vt, B.length bs) of
+  (1, 1) -> fromIntegral (B.unsafeIndex bs 0)                      -- bit, tinyint (unsigned)
+  (2, 2) -> fromIntegral (fromIntegral (le 2) :: Int16)
+  (4, 4) -> fromIntegral (fromIntegral (le 4) :: Int32)
+  (8, 8) -> fromIntegral (fromIntegral (le 8) :: Int64)
+  _ -> runGet (getIntegral vt) lbs
+  where
+    bs = LB.toStrict lbs
+    le :: Int -> Word64
+    le n = go (n - 1) 0
+      where go i !acc | i < 0 = acc
+                      | otherwise = go (i - 1) (acc `shiftL` 8 .|. fromIntegral (B.unsafeIndex bs i))
+    width :: TypeInfo -> Int
+    width t = case t of
+      TIBit -> 1; TIInt1 -> 1; TIInt2 -> 2; TIInt4 -> 4; TIInt8 -> 8
+      TIBitN -> 1; TIIntN1 -> 1; TIIntN2 -> 2; TIIntN4 -> 4; TIIntN8 -> 8
+      _ -> 0
+
 instance Data Int where
-  fromRawBytes ti (Just bs) = withValidInt ti $ \vt -> runGet (getIntegral vt) bs
+  fromRawBytes ti (Just bs) = withValidInt ti $ \vt -> integralFromBytes vt bs
   fromRawBytes ti Nothing = withValidInt ti $ \_ -> error "Int.fromRawBytes: Null value is not convertible to Int"
   toRawBytes ti i = withValidInt ti $ \vt -> Just $ runPut $ putIntegral vt i
 
 instance Data Integer where
-  fromRawBytes ti (Just bs) = withValidInteger ti $ \vt -> runGet (getIntegral vt) bs
+  fromRawBytes ti (Just bs) = withValidInteger ti $ \vt -> integralFromBytes vt bs
   fromRawBytes ti Nothing = withValidInteger ti $ \_ -> error "Integer.fromRawBytes: Null value is not convertible to Integer"
   toRawBytes ti i = withValidInteger ti $ \vt -> Just $ runPut $ putIntegral vt i
 
@@ -1207,12 +1235,21 @@ putTimeOfDay ti _ = error $ "putTimeOfDay: " <> show ti
 nullError :: String -> a
 nullError tn = error $ tn <> ".fromRawBytes: Null value is not convertible to " <> tn
 
+-- | A date of its 3 bytes, read directly (no 'Get').
+dayFromBytes :: LB.ByteString -> Day
+dayFromBytes lbs
+  | B.length bs == 3 = dateOfDays $ fromIntegral (B.unsafeIndex bs 0)
+                                 .|. fromIntegral (B.unsafeIndex bs 1) `shiftL` 8
+                                 .|. fromIntegral (B.unsafeIndex bs 2) `shiftL` 16
+  | otherwise = runGet getDate lbs
+  where bs = LB.toStrict lbs
+
 instance Data Day where
-  fromRawBytes ti rb = withValidDay ti $ \_ -> maybe (nullError "Day") (runGet getDate) rb
+  fromRawBytes ti rb = withValidDay ti $ \_ -> maybe (nullError "Day") dayFromBytes rb
   toRawBytes ti d = withValidDay ti $ \_ -> Just $ runPut $ putDate d
 
 instance Data (Maybe Day) where
-  fromRawBytes ti rb = withValidDay ti $ \_ -> runGet getDate <$> rb
+  fromRawBytes ti rb = withValidDay ti $ \_ -> dayFromBytes <$> rb
   toRawBytes ti d = withValidDay ti $ \_ -> runPut . putDate <$> d
 
 instance Data TimeOfDay where
