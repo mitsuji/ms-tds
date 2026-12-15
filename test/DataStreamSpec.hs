@@ -96,7 +96,7 @@ maxLength ti = case ti of
 rawBytesFor :: TypeInfo -> Gen RawBytes
 rawBytesFor TINull = return Nothing
 rawBytesFor ti = do
-  let bytes n = LB.pack <$> vectorOf n arbitrary
+  let bytes n = B.pack <$> vectorOf n arbitrary
   value <- case fixedLength ti of
     Just n -> bytes n
     Nothing -> chooseInt (0, maxLength ti) >>= bytes
@@ -154,11 +154,11 @@ spec = do
                 Nothing -> shouldFail (LB.length (encodeRaw ti Nothing)))
         typeInfos
     it "prefixes a value with its length (1, 2 or 4 bytes)" $ do
-      LB.unpack (encodeRaw TIIntN4 (Just (LB.pack [1, 2, 3, 4]))) `shouldBe` [4, 1, 2, 3, 4]
+      LB.unpack (encodeRaw TIIntN4 (Just (B.pack [1, 2, 3, 4]))) `shouldBe` [4, 1, 2, 3, 4]
       LB.unpack (encodeRaw (TIVarChar 10) (Just "ab")) `shouldBe` [2, 0x61, 0x62]
       LB.unpack (encodeRaw (TINVarChar 10 col) (Just "a\0")) `shouldBe` [2, 0, 0x61, 0]
       LB.unpack (encodeRaw (TIText 10 col) (Just "a")) `shouldBe` [1, 0, 0, 0, 0x61]
-      LB.unpack (encodeRaw TIInt4 (Just (LB.pack [1, 2, 3, 4]))) `shouldBe` [1, 2, 3, 4]
+      LB.unpack (encodeRaw TIInt4 (Just (B.pack [1, 2, 3, 4]))) `shouldBe` [1, 2, 3, 4]
 
   describe "Data" $ do
     describe "Null" $ do
@@ -169,8 +169,8 @@ spec = do
     describe "Bool" $ do
       it "round-trips bit" $ property $ \(b :: Bool) -> roundTrip TIBit b `shouldBe` b
       it "reads any non-zero value as True" $
-        (fromRawBytes TIInt4 (Just (LB.pack [2, 0, 0, 0])) :: Bool) `shouldBe` True
-      it "encodes True as 1" $ toRawBytes TIBitN True `shouldBe` Just (LB.pack [1])
+        (fromRawBytes TIInt4 (Just (B.pack [2, 0, 0, 0])) :: Bool) `shouldBe` True
+      it "encodes True as 1" $ toRawBytes TIBitN True `shouldBe` Just (B.pack [1])
       it "round-trips nullable bit" $ property $ \(b :: Maybe Bool) -> roundTrip TIBitN b `shouldBe` b
 
     describe "Int / Integer" $ do
@@ -183,8 +183,8 @@ spec = do
       it "round-trips bigint" $ property $ \(i :: Int64) ->
         roundTrip TIIntN8 (fromIntegral i :: Int) `shouldBe` fromIntegral i
       it "encodes little endian" $ do
-        toRawBytes TIInt4 (-2 :: Int) `shouldBe` Just (LB.pack [0xfe, 0xff, 0xff, 0xff])
-        toRawBytes TIInt2 (0x1234 :: Int) `shouldBe` Just (LB.pack [0x34, 0x12])
+        toRawBytes TIInt4 (-2 :: Int) `shouldBe` Just (B.pack [0xfe, 0xff, 0xff, 0xff])
+        toRawBytes TIInt2 (0x1234 :: Int) `shouldBe` Just (B.pack [0x34, 0x12])
       it "reads every integral type" $
         mapM_ (\ti -> roundTrip ti (100 :: Int) `shouldBe` 100)
           [TIInt1, TIInt2, TIInt4, TIInt8, TIIntN1, TIIntN2, TIIntN4, TIIntN8]
@@ -198,18 +198,18 @@ spec = do
           , (TIInt4, -2147483648, 2147483647), (TIIntN4, -2147483648, 2147483647)
           , (TIInt8, -9223372036854775808, 9223372036854775807), (TIIntN8, -9223372036854775808, 9223372036854775807 :: Integer) ]
       it "rejects values out of the range of the type instead of wrapping them" $ do
-        mapM_ (\(ti, v) -> shouldFail (maybe 0 LB.length (toRawBytes ti v)))
+        mapM_ (\(ti, v) -> shouldFail (maybe 0 B.length (toRawBytes ti v)))
           [ (TIInt1, 256), (TIInt1, -1), (TIIntN1, 256), (TIInt2, 32768), (TIIntN2, -32769)
           , (TIInt4, 2147483648), (TIIntN4, -2147483649)
           , (TIInt8, 9223372036854775808), (TIIntN8, -9223372036854775809 :: Integer) ]
-        shouldFail (maybe 0 LB.length (toRawBytes TIIntN4 (4294967296 :: Int)))
-        shouldFail (maybe 0 LB.length (toRawBytes TIIntN4 (Just 4294967296 :: Maybe Int)))
+        shouldFail (maybe 0 B.length (toRawBytes TIIntN4 (4294967296 :: Int)))
+        shouldFail (maybe 0 B.length (toRawBytes TIIntN4 (Just 4294967296 :: Maybe Int)))
       it "rejects Nothing for a type that is not nullable" $
         shouldFail (toRawBytes TIInt4 (Nothing :: Maybe Int))
       it "rejects NULL for a non-Maybe type" $
         shouldFail (fromRawBytes TIIntN4 Nothing :: Int)
       it "rejects a type that is not integral" $ do
-        shouldFail (fromRawBytes TIFlt8 (Just (LB.replicate 8 0)) :: Int)
+        shouldFail (fromRawBytes TIFlt8 (Just (B.replicate 8 0)) :: Int)
         shouldFail (toRawBytes (TINVarChar 10 col) (1 :: Int))
 
     describe "Money" $ do
@@ -221,8 +221,8 @@ spec = do
       it "round-trips smallmoney (nullable)" $
         property $ \(i :: Int32) -> unMoney (roundTrip TIMoneyN4 (money (fromIntegral i))) `shouldBe` fromIntegral i
       it "encodes 1.0000 as the high and low 32 bits" $ do
-        toRawBytes TIMoney8 (money 10000) `shouldBe` Just (LB.pack [0, 0, 0, 0, 0x10, 0x27, 0, 0])
-        toRawBytes TIMoney4 (money 10000) `shouldBe` Just (LB.pack [0x10, 0x27, 0, 0])
+        toRawBytes TIMoney8 (money 10000) `shouldBe` Just (B.pack [0, 0, 0, 0, 0x10, 0x27, 0, 0])
+        toRawBytes TIMoney4 (money 10000) `shouldBe` Just (B.pack [0x10, 0x27, 0, 0])
       it "converts NULL to Nothing" $ do
         fmap unMoney (fromRawBytes TIMoneyN8 Nothing :: Maybe Money) `shouldBe` Nothing
         toRawBytes TIMoneyN4 (Nothing :: Maybe Money) `shouldBe` Nothing
@@ -232,11 +232,11 @@ spec = do
 
     describe "UTCTime" $ do
       it "encodes datetime as days since 1900-01-01 and 1/300 seconds" $ do
-        toRawBytes TIDateTime8 (utc 1900 1 1 0) `shouldBe` Just (LB.replicate 8 0)
-        toRawBytes TIDateTime8 (utc 1900 1 2 1) `shouldBe` Just (LB.pack [1, 0, 0, 0, 44, 1, 0, 0])
-        toRawBytes TIDateTime8 (utc 1899 12 31 0) `shouldBe` Just (LB.pack [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0])
+        toRawBytes TIDateTime8 (utc 1900 1 1 0) `shouldBe` Just (B.replicate 8 0)
+        toRawBytes TIDateTime8 (utc 1900 1 2 1) `shouldBe` Just (B.pack [1, 0, 0, 0, 44, 1, 0, 0])
+        toRawBytes TIDateTime8 (utc 1899 12 31 0) `shouldBe` Just (B.pack [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0])
       it "encodes smalldatetime as days since 1900-01-01 and minutes" $
-        toRawBytes TIDateTime4 (utc 1900 1 2 120) `shouldBe` Just (LB.pack [1, 0, 2, 0])
+        toRawBytes TIDateTime4 (utc 1900 1 2 120) `shouldBe` Just (B.pack [1, 0, 2, 0])
       it "round-trips datetime from 1753 to 9999 at 1/300 seconds" $
         property $ forAll (choose (-53690, 2958463)) $ \(d :: Integer) -> forAll (choose (0, 86400 * 300 - 1)) $ \(t :: Integer) ->
           let time = UTCTime (toEnum (fromIntegral (d + 15020))) (picosecondsToDiffTime (t * 10 ^ (12 :: Int) `div` 300))
@@ -256,8 +256,8 @@ spec = do
       it "round-trips float" $ property $ \(d :: Double) -> roundTrip TIFltN8 d `shouldBe` d
       it "round-trips real" $ property $ \(f :: Float) -> roundTrip TIFltN4 f `shouldBe` f
       it "encodes IEEE 754 little endian" $ do
-        toRawBytes TIFlt8 (1.0 :: Double) `shouldBe` Just (LB.pack [0, 0, 0, 0, 0, 0, 0xf0, 0x3f])
-        toRawBytes TIFlt4 (1.0 :: Float) `shouldBe` Just (LB.pack [0, 0, 0x80, 0x3f])
+        toRawBytes TIFlt8 (1.0 :: Double) `shouldBe` Just (B.pack [0, 0, 0, 0, 0, 0, 0xf0, 0x3f])
+        toRawBytes TIFlt4 (1.0 :: Float) `shouldBe` Just (B.pack [0, 0, 0x80, 0x3f])
       it "reads real as Double and float as Float" $ do
         (fromRawBytes TIFlt4 (toRawBytes TIFlt4 (0.5 :: Float)) :: Double) `shouldBe` 0.5
         (fromRawBytes TIFlt8 (toRawBytes TIFlt8 (0.5 :: Double)) :: Float) `shouldBe` 0.5
@@ -272,8 +272,8 @@ spec = do
           let x = MkFixed (i `rem` 10 ^ (fromIntegral p :: Int)) :: Fixed4
           in roundTrip (TINumericN p 4) x `shouldBe` x
       it "encodes the sign and the value little endian" $ do
-        toRawBytes (TIDecimalN 9 2) (12.34 :: Fixed2) `shouldBe` Just (LB.pack [1, 0xd2, 0x04, 0, 0])
-        toRawBytes (TIDecimalN 9 2) (-12.34 :: Fixed2) `shouldBe` Just (LB.pack [0, 0xd2, 0x04, 0, 0])
+        toRawBytes (TIDecimalN 9 2) (12.34 :: Fixed2) `shouldBe` Just (B.pack [1, 0xd2, 0x04, 0, 0])
+        toRawBytes (TIDecimalN 9 2) (-12.34 :: Fixed2) `shouldBe` Just (B.pack [0, 0xd2, 0x04, 0, 0])
       it "uses the resolution of the Haskell type" $ do
         roundTrip (TIDecimalN 18 0) (123 :: Fixed0) `shouldBe` 123
         roundTrip (TIDecimalN 38 38) (0.12345678901234567890123456789012345678 :: Fixed38) `shouldBe` 0.12345678901234567890123456789012345678
@@ -284,7 +284,7 @@ spec = do
 
     describe "UUID" $ do
       it "encodes the first three groups little endian" $
-        toRawBytes TIGUID uuid `shouldBe` Just (LB.pack [0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff])
+        toRawBytes TIGUID uuid `shouldBe` Just (B.pack [0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff])
       it "round-trips" $ property $ \(a, b, c, d) ->
         let u = UUID.fromWords a b c d in roundTrip TIGUID u `shouldBe` u
       it "converts NULL to Nothing" $ (fromRawBytes TIGUID Nothing :: Maybe UUID.UUID) `shouldBe` Nothing
@@ -316,8 +316,8 @@ spec = do
           roundTrip ti (T.unpack t) `shouldBe` T.unpack t
           roundTrip ti (Just t) `shouldBe` Just t
       it "encodes UTF-16LE, a surrogate pair as 4 bytes" $ do
-        toRawBytes (TINVarChar 10 col) ("aあ" :: T.Text) `shouldBe` Just (LB.pack [0x61, 0, 0x42, 0x30])
-        toRawBytes (TINVarChar 10 col) ("\x1F600" :: T.Text) `shouldBe` Just (LB.pack [0x3d, 0xd8, 0x00, 0xde])
+        toRawBytes (TINVarChar 10 col) ("aあ" :: T.Text) `shouldBe` Just (B.pack [0x61, 0, 0x42, 0x30])
+        toRawBytes (TINVarChar 10 col) ("\x1F600" :: T.Text) `shouldBe` Just (B.pack [0x3d, 0xd8, 0x00, 0xde])
       it "converts NULL to Nothing" $ do
         (fromRawBytes (TINVarChar 10 col) Nothing :: Maybe T.Text) `shouldBe` Nothing
         (fromRawBytes (TINText 10 col) Nothing :: Maybe String) `shouldBe` Nothing
@@ -332,7 +332,7 @@ spec = do
             latin1 = coll 0x00d00409 52      -- SQL_Latin1_General_CP1_CI_AS
             japanese = coll 0x00d00411 0     -- Japanese_CI_AS
             utf8 = coll 0x04d00409 0         -- Latin1_General_100_CI_AS_SC_UTF8
-            sjis = Just (LB.pack [0x82, 0xa0, 0x93, 0xfa])
+            sjis = Just (B.pack [0x82, 0xa0, 0x93, 0xfa])
         forM_ [TIBigVarChar 10 japanese, TIBigChar 10 japanese, TIText 16 japanese] $ \ti -> do
           (fromRawBytes ti sjis :: T.Text) `shouldBe` "あ日"
           (fromRawBytes ti sjis :: LT.Text) `shouldBe` "あ日"
@@ -341,8 +341,8 @@ spec = do
           (fromRawBytes ti sjis :: Maybe LT.Text) `shouldBe` Just "あ日"
           (fromRawBytes ti sjis :: Maybe String) `shouldBe` Just "あ日"
           (fromRawBytes ti Nothing :: Maybe T.Text) `shouldBe` Nothing
-        (fromRawBytes (TIBigVarChar 10 latin1) (Just (LB.pack [0x63, 0x61, 0x66, 0xe9, 0x80])) :: T.Text) `shouldBe` "caf\xe9\x20ac"
-        (fromRawBytes (TIBigVarChar 10 utf8) (Just (LB.pack [0xe6, 0x97, 0xa5])) :: T.Text) `shouldBe` "日"
-        (fromRawBytes (TIBigVarChar 0xffff japanese) (Just (LB.pack [])) :: T.Text) `shouldBe` ""
+        (fromRawBytes (TIBigVarChar 10 latin1) (Just (B.pack [0x63, 0x61, 0x66, 0xe9, 0x80])) :: T.Text) `shouldBe` "caf\xe9\x20ac"
+        (fromRawBytes (TIBigVarChar 10 utf8) (Just (B.pack [0xe6, 0x97, 0xa5])) :: T.Text) `shouldBe` "日"
+        (fromRawBytes (TIBigVarChar 0xffff japanese) (Just (B.pack [])) :: T.Text) `shouldBe` ""
   where
     diffSeconds a b = utctDayTime a - utctDayTime b + fromIntegral (fromEnum (utctDay a) - fromEnum (utctDay b)) * 86400

@@ -136,8 +136,15 @@ data Offset = Offset !OffsetIdentifier !OffsetLength
 
 -- | Parser state: the TDS version (decides the size of some fields) and the
 -- last COLMETADATA.
-data MetaData = MetaData !Word32 !(Maybe ColMetaData) !(Maybe AltMetaData)
+-- | The TDS version, the last COLMETADATA (and ALTMETADATA), and the readers
+-- of the columns of a row, made once from the COLMETADATA.
+data MetaData = MetaData !Word32 !(Maybe ColMetaData) !(Maybe AltMetaData) RowReaders
               deriving (Show)
+
+newtype RowReaders = RowReaders [Get RowColumnData]
+
+instance Show RowReaders where
+  show (RowReaders rs) = "RowReaders <" <> show (length rs) <> " columns>"
 
 -- | TDS 7.2 or later
 isTds72 :: Word32 -> Bool
@@ -330,7 +337,10 @@ getTokenStreamS = do
         then return $ TSColMetaData Nothing
         else do ver <- getVersion
                 cmd <- lift $ Just . ColMetaData <$> getColumnDatas ver (fromIntegral cols) 0
-                modify $ \(MetaData v _ mamd) -> (MetaData v cmd mamd)
+                let readers = case cmd of
+                      Just (ColMetaData cds) -> map (\(MetaColumnData _ _ ti _ _) -> rowColumnReader ti) cds
+                      Nothing -> []
+                modify $ \(MetaData v _ mamd _) -> (MetaData v cmd mamd (RowReaders readers))
                 return $ TSColMetaData cmd
         where
           getColumnDatas :: Word32 -> Int -> Int -> Get [MetaColumnData]
@@ -413,7 +423,7 @@ getTokenStreamS = do
     getLoginAckS = do
       x <- lift getLoginAck
       case x of
-        TSLoginAck _ ver _ _ -> modify $ \(MetaData _ cmd amd) -> MetaData ver cmd amd
+        TSLoginAck _ ver _ _ -> modify $ \(MetaData _ cmd amd rr) -> MetaData ver cmd amd rr
         _ -> return ()
       return x
 
@@ -465,21 +475,21 @@ getTokenStreamS = do
 
     getRowS :: StateT MetaData Get TokenStream
     getRowS = do
-      -- [TODO] raise error when Nothing
-      colDatas <- currentColumns "ROW"
-      datas <- lift $ mapM (getRowColumnData . (\(MetaColumnData _ _ ti _ _) -> ti)) colDatas
+      readers <- currentReaders "ROW"
+      datas <- lift $ sequence readers
       return $ TSRow datas
 
     -- | NBCROW: a null bitmap followed by the non-null values. Returned as 'TSRow'.
     getNbcRowS :: StateT MetaData Get TokenStream
     getNbcRowS = do
       colDatas <- currentColumns "NBCROW"
+      readers <- currentReaders "NBCROW"
       let n = length colDatas
       bitmap <- lift $ Get.getByteString ((n + 7) `div` 8)
       let isNull i = (B.index bitmap (i `div` 8) `shift` negate (i `mod` 8)) .&. 1 == 1
-      datas <- lift $ mapM (\(i, MetaColumnData _ _ ti _ _) ->
-                              if isNull i then return (nullColumn ti) else getRowColumnData ti)
-                           (zip [0..] colDatas)
+      datas <- lift $ mapM (\(i, MetaColumnData _ _ ti _ _, rd) ->
+                              if isNull i then return (nullColumn ti) else rd)
+                           (zip3 [0..] colDatas readers)
       return $ TSRow datas
         where
           nullColumn ti = case ti of
@@ -488,40 +498,19 @@ getTokenStreamS = do
             TIImage{} -> RCDLarge Nothing Nothing Nothing
             _ -> RCDOrdinal Nothing
 
+    currentReaders :: String -> StateT MetaData Get [Get RowColumnData]
+    currentReaders tn = do
+      MetaData _ mcmd _ (RowReaders rs) <- Control.Monad.State.get
+      case mcmd of
+        Just _ -> return rs
+        Nothing -> fail $ "getTokenStreamS: " <> tn <> " without COLMETADATA"
+
     currentColumns :: String -> StateT MetaData Get [MetaColumnData]
     currentColumns tn = do
-      mcmd <- (\(MetaData _ mcmd _) -> mcmd) <$> Control.Monad.State.get
+      mcmd <- (\(MetaData _ mcmd _ _) -> mcmd) <$> Control.Monad.State.get
       case mcmd of
         Just (ColMetaData cds) -> return cds
         Nothing -> fail $ "getTokenStreamS: " <> tn <> " without COLMETADATA"
-
-    getRowColumnData :: TypeInfo -> Get RowColumnData
-    getRowColumnData = getColumnData
-        where
-          getColumnData :: TypeInfo -> Get RowColumnData
-          getColumnData ti = do
-            case ti of
-              TIText{}  -> getCDLarge ti
-              TINText{} -> getCDLarge ti
-              TIImage{} -> getCDLarge ti
-              _ -> RCDOrdinal <$> getRawBytes ti
-
-          getCDLarge :: TypeInfo -> Get RowColumnData
-          getCDLarge ti = do
-            len <- Get.getWord8
-            if len == 0
-              then do
-                -- [MEMO] should read 32bit ?
-                case ti of
-                  TIText{}  -> return $ RCDLarge Nothing Nothing Nothing
-                  TINText{} -> return $ RCDLarge Nothing Nothing Nothing
-                  TIImage{} -> return $ RCDLarge Nothing Nothing Nothing
-                  _ -> fail "getTokenStreamS.getRowS: unexpected large data type"
-              else do tp <- getByteString len
-                      ts <- Get.getWord64le
-                      dt <- getRawBytes ti
-                      return $ RCDLarge (Just tp) (Just ts) dt
-
 
     -- [TODO] find SQL statement that generates this type of packet, test
     getSSPI :: Get TokenStream
@@ -625,6 +614,36 @@ getTokenStreamS = do
 
 
 
+-- | The reader of a column of a ROW, for its type. Made once for each
+-- COLMETADATA: the case on the type is not repeated for every row.
+rowColumnReader :: TypeInfo -> Get RowColumnData
+rowColumnReader = getColumnData
+    where
+      getColumnData :: TypeInfo -> Get RowColumnData
+      getColumnData ti = do
+        case ti of
+          TIText{}  -> getCDLarge ti
+          TINText{} -> getCDLarge ti
+          TIImage{} -> getCDLarge ti
+          _ -> RCDOrdinal <$> getRawBytes ti
+
+      getCDLarge :: TypeInfo -> Get RowColumnData
+      getCDLarge ti = do
+        len <- Get.getWord8
+        if len == 0
+          then do
+            -- [MEMO] should read 32bit ?
+            case ti of
+              TIText{}  -> return $ RCDLarge Nothing Nothing Nothing
+              TINText{} -> return $ RCDLarge Nothing Nothing Nothing
+              TIImage{} -> return $ RCDLarge Nothing Nothing Nothing
+              _ -> fail "getTokenStreamS.getRowS: unexpected large data type"
+          else do tp <- getByteString len
+                  ts <- Get.getWord64le
+                  dt <- getRawBytes ti
+                  return $ RCDLarge (Just tp) (Just ts) dt
+
+
 getTokenStreamsS :: StateT MetaData Get [TokenStream]
 getTokenStreamsS = f
   where
@@ -685,7 +704,7 @@ getText16 = Get.getWord16le >>= \len -> getText $ (fromIntegral len :: Int) * 2
 
 
 getVersion :: StateT MetaData Get Word32
-getVersion = (\(MetaData v _ _) -> v) <$> Control.Monad.State.get
+getVersion = (\(MetaData v _ _ _) -> v) <$> Control.Monad.State.get
 
 getUserType :: Word32 -> Get Word32
 getUserType ver | isTds72 ver = Get.getWord32le
@@ -719,7 +738,7 @@ getInfoBody ver = do
 -- version (LOGINACK changes the version for the rest of the response).
 getTokenStreamsWith :: Word32 -> Get TokenStreams
 getTokenStreamsWith ver =
-  TokenStreams <$> evalStateT getTokenStreamsS (MetaData ver Nothing Nothing)
+  TokenStreams <$> evalStateT getTokenStreamsS (MetaData ver Nothing Nothing (RowReaders []))
 
 
 -- | State of an incremental token parser: the TDS version and the last
@@ -728,7 +747,7 @@ newtype TokenParserState = TokenParserState MetaData
 
 -- | The state at the start of a response, for the given TDS version.
 tokenParserState :: Word32 -> TokenParserState
-tokenParserState ver = TokenParserState (MetaData ver Nothing Nothing)
+tokenParserState ver = TokenParserState (MetaData ver Nothing Nothing (RowReaders []))
 
 -- | Read one token. Use it to process a response token by token (for
 -- example rows as they arrive) instead of reading the whole response with

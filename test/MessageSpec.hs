@@ -131,10 +131,10 @@ spec = do
 
   describe "tinyint" $ do
     it "is unsigned (255 is not -1)" $ do
-      (fromRawBytes TIInt1 (Just (LB.pack [0xff])) :: Int) `shouldBe` 255
-      (fromRawBytes TIIntN1 (Just (LB.pack [0x80])) :: Int) `shouldBe` 128
+      (fromRawBytes TIInt1 (Just (B.pack [0xff])) :: Int) `shouldBe` 255
+      (fromRawBytes TIIntN1 (Just (B.pack [0x80])) :: Int) `shouldBe` 128
     it "encodes 255 as 0xff" $
-      toRawBytes TIInt1 (255 :: Int) `shouldBe` Just (LB.pack [0xff])
+      toRawBytes TIInt1 (255 :: Int) `shouldBe` Just (B.pack [0xff])
 
 
   describe "TDS 7.2+ token streams" $ do
@@ -184,7 +184,7 @@ spec = do
 
   describe "TDS 7.3 date and time" $ do
     it "decodes date" $
-      (fromRawBytes TIDate (Just (LB.pack [0x80,0x46,0x0b])) :: Maybe Day) `shouldBe` Just (fromGregorian 2024 2 29)
+      (fromRawBytes TIDate (Just (B.pack [0x80,0x46,0x0b])) :: Maybe Day) `shouldBe` Just (fromGregorian 2024 2 29)
     it "round-trips datetime2(7)" $ do
       let lt = LocalTime (fromGregorian 2024 2 29) (TimeOfDay 12 34 56.1234567)
       (fromRawBytes (TIDateTime2 7) (toRawBytes (TIDateTime2 7) lt) :: LocalTime) `shouldBe` lt
@@ -199,7 +199,7 @@ spec = do
 
   describe "sql_variant" $
     it "unwraps an int" $ do
-      let (ti, rb) = unwrapVariant (TIVariant 8016) (Just (LB.pack [0x38, 0, 5,0,0,0]))
+      let (ti, rb) = unwrapVariant (TIVariant 8016) (Just (B.pack [0x38, 0, 5,0,0,0]))
       (fromRawBytes ti rb :: Int) `shouldBe` 5
 
   describe "LOGIN7" $ do

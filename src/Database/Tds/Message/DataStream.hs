@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# OPTIONS_HADDOCK hide #-}
 {-# LANGUAGE FlexibleInstances #-}
 -- Stream Types:    https://msdn.microsoft.com/en-us/library/dd303435.aspx
@@ -51,6 +52,8 @@ import Database.Tds.Primitives.Collation
 import Database.Tds.Primitives.CodePage (collationCodePage, decodeCodePage)
 
 import Data.Maybe (fromJust)
+import Control.Exception (SomeException, ErrorCall(..), try, evaluate, fromException)
+import System.IO.Unsafe (unsafeDupablePerformIO)
 
 
 
@@ -414,16 +417,15 @@ instance Binary TypeInfo where
 
 
 
-type RawBytes = Maybe LB.ByteString
+type RawBytes = Maybe B.ByteString
 
 getRawBytes :: TypeInfo -> Get RawBytes
 getRawBytes ti | isPLP ti = getPLP
 getRawBytes ti = f ti
   where
-    -- a slice of the input, as getLazyByteString gives, without its
-    -- per-chunk bookkeeping (a value is never longer than a few KB here)
-    bytes :: Int -> Get LB.ByteString
-    bytes n = LB.fromStrict <$> Get.getByteString n
+    -- a slice of the input (not a copy)
+    bytes :: Int -> Get B.ByteString
+    bytes = Get.getByteString
 
     get8n :: Get RawBytes
     get8n = do
@@ -520,7 +522,7 @@ getPLP = do
   total <- Get.getWord64le
   if total == 0xffffffffffffffff
     then return Nothing
-    else Just . LB.fromChunks <$> chunks
+    else Just . B.concat <$> chunks
   where
     chunks = do
       len <- Get.getWord32le
@@ -531,8 +533,8 @@ getPLP = do
 putPLP :: RawBytes -> Put
 putPLP Nothing = Put.putWord64le 0xffffffffffffffff
 putPLP (Just bs) = do
-  Put.putWord64le $ fromIntegral $ LB.length bs
-  mapM_ chunk $ LB.toChunks bs
+  Put.putWord64le $ fromIntegral $ B.length bs
+  chunk bs
   Put.putWord32le 0
   where
     chunk c | B.null c = return ()
@@ -547,26 +549,26 @@ putRawBytes ti rb = g ti rb
     put8n :: RawBytes -> Put
     put8n Nothing = Put.putWord8 0
     put8n (Just bs) = do
-      Put.putWord8 $ fromIntegral $ LB.length bs
-      Put.putLazyByteString  bs
+      Put.putWord8 $ fromIntegral $ B.length bs
+      Put.putByteString bs
     
     put8s :: RawBytes -> Put
     put8s Nothing = Put.putWord8 0xff
     put8s (Just bs) = do
-      Put.putWord8 $ fromIntegral $ LB.length bs
-      Put.putLazyByteString  bs
+      Put.putWord8 $ fromIntegral $ B.length bs
+      Put.putByteString bs
     
     put16s :: RawBytes -> Put
     put16s Nothing = Put.putWord16le 0xffff
     put16s (Just bs) = do
-      Put.putWord16le $ fromIntegral $ LB.length bs
-      Put.putLazyByteString  bs
+      Put.putWord16le $ fromIntegral $ B.length bs
+      Put.putByteString bs
     
     put32s :: RawBytes -> Put
     put32s Nothing = Put.putWord32le 0xffffffff
     put32s (Just bs) = do
-      Put.putWord32le $ fromIntegral $ LB.length bs
-      Put.putLazyByteString  bs
+      Put.putWord32le $ fromIntegral $ B.length bs
+      Put.putByteString bs
     
 
     g :: TypeInfo -> RawBytes -> Put
@@ -584,17 +586,17 @@ putRawBytes ti rb = g ti rb
     g TIFlt4 Nothing       = error "putRawBytes: Nothing is not convertible to TIFlt4"
     g TIFlt8 Nothing       = error "putRawBytes: Nothing is not convertible to TIFlt8"
     
-    g TIBit (Just bs)       = Put.putLazyByteString bs
-    g TIInt1 (Just bs)      = Put.putLazyByteString bs
-    g TIInt2 (Just bs)      = Put.putLazyByteString bs
-    g TIInt4 (Just bs)      = Put.putLazyByteString bs
-    g TIInt8 (Just bs)      = Put.putLazyByteString bs
-    g TIMoney4 (Just bs)    = Put.putLazyByteString bs
-    g TIMoney8 (Just bs)    = Put.putLazyByteString bs
-    g TIDateTime4 (Just bs) = Put.putLazyByteString bs
-    g TIDateTime8 (Just bs) = Put.putLazyByteString bs
-    g TIFlt4 (Just bs)      = Put.putLazyByteString bs
-    g TIFlt8 (Just bs)      = Put.putLazyByteString bs
+    g TIBit (Just bs)       = Put.putByteString bs
+    g TIInt1 (Just bs)      = Put.putByteString bs
+    g TIInt2 (Just bs)      = Put.putByteString bs
+    g TIInt4 (Just bs)      = Put.putByteString bs
+    g TIInt8 (Just bs)      = Put.putByteString bs
+    g TIMoney4 (Just bs)    = Put.putByteString bs
+    g TIMoney8 (Just bs)    = Put.putByteString bs
+    g TIDateTime4 (Just bs) = Put.putByteString bs
+    g TIDateTime8 (Just bs) = Put.putByteString bs
+    g TIFlt4 (Just bs)      = Put.putByteString bs
+    g TIFlt8 (Just bs)      = Put.putByteString bs
 
     g TIBitN rb       = put8n rb
     g TIIntN1 rb      = put8n rb
@@ -630,7 +632,7 @@ putRawBytes ti rb = g ti rb
     g (TIImage _) rb = put32s rb
 
     g (TIVariant _) Nothing = Put.putWord32le 0
-    g (TIVariant _) (Just bs) = Put.putWord32le (fromIntegral $ LB.length bs) >> Put.putLazyByteString bs
+    g (TIVariant _) (Just bs) = Put.putWord32le (fromIntegral $ B.length bs) >> Put.putByteString bs
 
     g TIDate rb = put8n rb
     g (TITime _) rb = put8n rb
@@ -881,13 +883,13 @@ withValidUUID  = f
 getUUID :: TypeInfo -> Get (Maybe UUID)
 getUUID _ = do
   (d1,d2,d3,d4) <- (,,,) <$> Get.getWord32le <*> Get.getWord16le <*> Get.getWord16le <*> Get.getByteString 8
-  return $ UUID.fromByteString $
+  return $ UUID.fromByteString $ LB.fromStrict $
     runPut $ Put.putWord32be d1 >> Put.putWord16be d2 >> Put.putWord16be d3 >> Put.putByteString d4
 
 putUUID :: TypeInfo -> UUID -> Put
 putUUID _ x = do
   let bs = UUID.toByteString x
-  let (d1,d2,d3,d4) = flip runGet bs $ (,,,) <$> Get.getWord32be <*> Get.getWord16be <*> Get.getWord16be <*> Get.getByteString 8
+  let (d1,d2,d3,d4) = flip runGet (LB.toStrict bs) $ (,,,) <$> Get.getWord32be <*> Get.getWord16be <*> Get.getWord16be <*> Get.getByteString 8
   Put.putWord32le d1 >> Put.putWord16le d2 >> Put.putWord16le d3 >> Put.putByteString d4
 
 
@@ -956,28 +958,22 @@ decodeText ti bs = case ti of
                       Just t -> t
                       Nothing -> error $ "Text.fromRawBytes: code page " <> show cp <> " is not available"
 
-decodeLazyText :: TypeInfo -> LB.ByteString -> LT.Text
-decodeLazyText ti bs = case ti of
-  TIBigChar{} -> strict
-  TIBigVarChar{} -> strict
-  TIText{} -> strict
-  _ -> LT.decodeUtf16LE bs
-  where
-    strict = LT.fromStrict (decodeText ti (LB.toStrict bs))
+decodeLazyText :: TypeInfo -> B.ByteString -> LT.Text
+decodeLazyText ti bs = LT.fromStrict (decodeText ti bs)
 
 
 
-runGet :: Get a -> LB.ByteString -> a
-runGet f bs = Get.runGet f bs
+runGet :: Get a -> B.ByteString -> a
+runGet f bs = Get.runGet f (LB.fromStrict bs)
 
-runPut :: Put -> LB.ByteString
-runPut f = Put.runPut f
+runPut :: Put -> B.ByteString
+runPut f = LB.toStrict (Put.runPut f)
 
 
-runGetBool :: TypeInfo -> LB.ByteString -> Bool
+runGetBool :: TypeInfo -> B.ByteString -> Bool
 runGetBool ti bs = (/=0) $ runGet (getIntegral ti) bs
 
-runPutBool :: TypeInfo -> Bool -> LB.ByteString
+runPutBool :: TypeInfo -> Bool -> B.ByteString
 runPutBool ti b = runPut $ putIntegral ti $ if b then 1 else 0
 
 
@@ -988,6 +984,59 @@ runPutBool ti b = runPut $ putIntegral ti $ if b then 1 else 0
 class Data a where
   fromRawBytes :: TypeInfo -> RawBytes -> a
   toRawBytes :: TypeInfo -> a -> RawBytes
+
+  -- | 'fromRawBytes' that returns the reason instead of throwing it, when
+  -- the value is not convertible (a type that does not match, NULL, a
+  -- value out of the range of the type ...).
+  fromRawBytesEither :: TypeInfo -> RawBytes -> Either String a
+  fromRawBytesEither = catchFromRawBytes
+
+-- | 'fromRawBytes' with its exceptions caught: the default of
+-- 'fromRawBytesEither'.
+catchFromRawBytes :: Data a => TypeInfo -> RawBytes -> Either String a
+catchFromRawBytes ti rb = unsafeDupablePerformIO $ do
+  r <- try (evaluate (fromRawBytes ti rb))
+  return $ case r of
+    Right x -> Right x
+    Left (e :: SomeException) -> Left $ case fromException e of
+      Just (ErrorCallWithLocation m _) -> m
+      Nothing -> show e
+{-# NOINLINE catchFromRawBytes #-}
+
+-- | Whether a type is one of the integer types (also @bit@).
+isIntegralType :: TypeInfo -> Bool
+isIntegralType ti = case ti of
+  TIBit -> True; TIInt1 -> True; TIInt2 -> True; TIInt4 -> True; TIInt8 -> True
+  TIBitN -> True; TIIntN1 -> True; TIIntN2 -> True; TIIntN4 -> True; TIIntN8 -> True
+  _ -> False
+
+-- | The width of an integer type, 0 for the others.
+integralWidth :: TypeInfo -> Int
+integralWidth t = case t of
+  TIBit -> 1; TIInt1 -> 1; TIInt2 -> 2; TIInt4 -> 4; TIInt8 -> 8
+  TIBitN -> 1; TIIntN1 -> 1; TIIntN2 -> 2; TIIntN4 -> 4; TIIntN8 -> 8
+  _ -> 0
+
+-- | 'fromRawBytesEither' of an integer type, without catching exceptions
+-- when the value has the width of its type.
+integralEither :: (Data a, Integral a) => TypeInfo -> RawBytes -> Either String a
+integralEither ti rb@(Just bs)
+  | w /= 0 && B.length bs == w = Right $! integralFromBytes ti bs
+  where w = integralWidth ti
+integralEither ti rb = catchFromRawBytes ti rb
+
+-- | Whether UTF-16LE bytes are valid (even length, surrogates in pairs), so
+-- that 'T.decodeUtf16LE' does not throw.
+validUtf16LE :: B.ByteString -> Bool
+validUtf16LE bs = even n && go 0
+  where
+    n = B.length bs
+    hi i = B.unsafeIndex bs (i + 1)
+    go !i | i >= n = True
+          | h < 0xd8 || h > 0xdf = go (i + 2)
+          | h <= 0xdb = i + 3 < n && (let l = hi (i + 2) in l >= 0xdc && l <= 0xdf) && go (i + 4)
+          | otherwise = False
+      where h = hi i
 
 
 instance Data Null where
@@ -1001,18 +1050,18 @@ instance Data Bool where
   fromRawBytes ti (Just bs) = withValidBool ti $ \vt -> runGetBool vt bs
   fromRawBytes ti Nothing = withValidBool ti $ \_ -> error "Bool.fromRawBytes: Null value is not convertible to Bool"
   toRawBytes ti b = withValidBool ti $ \vt -> Just $ runPutBool vt b
+  fromRawBytesEither ti rb = (/= (0 :: Int)) <$> integralEither ti rb
 
 -- | An integer of its bytes, read directly (no 'Get') when the length is the
 -- one of the type: rows hold many of them.
-integralFromBytes :: Integral a => TypeInfo -> LB.ByteString -> a
-integralFromBytes vt lbs = case (width vt, B.length bs) of
+integralFromBytes :: Integral a => TypeInfo -> B.ByteString -> a
+integralFromBytes vt bs = case (width vt, B.length bs) of
   (1, 1) -> fromIntegral (B.unsafeIndex bs 0)                      -- bit, tinyint (unsigned)
   (2, 2) -> fromIntegral (fromIntegral (le 2) :: Int16)
   (4, 4) -> fromIntegral (fromIntegral (le 4) :: Int32)
   (8, 8) -> fromIntegral (fromIntegral (le 8) :: Int64)
-  _ -> runGet (getIntegral vt) lbs
+  _ -> runGet (getIntegral vt) bs
   where
-    bs = LB.toStrict lbs
     le :: Int -> Word64
     le n = go (n - 1) 0
       where go i !acc | i < 0 = acc
@@ -1027,11 +1076,13 @@ instance Data Int where
   fromRawBytes ti (Just bs) = withValidInt ti $ \vt -> integralFromBytes vt bs
   fromRawBytes ti Nothing = withValidInt ti $ \_ -> error "Int.fromRawBytes: Null value is not convertible to Int"
   toRawBytes ti i = withValidInt ti $ \vt -> Just $ runPut $ putIntegral vt i
+  fromRawBytesEither = integralEither
 
 instance Data Integer where
   fromRawBytes ti (Just bs) = withValidInteger ti $ \vt -> integralFromBytes vt bs
   fromRawBytes ti Nothing = withValidInteger ti $ \_ -> error "Integer.fromRawBytes: Null value is not convertible to Integer"
   toRawBytes ti i = withValidInteger ti $ \vt -> Just $ runPut $ putIntegral vt i
+  fromRawBytesEither = integralEither
 
 instance Data Money where
   fromRawBytes ti (Just bs) = withValidMoney ti $ \vt -> runGet (getMoney vt) bs
@@ -1047,16 +1098,27 @@ instance Data Float where
   fromRawBytes ti (Just bs) = withValidFloat ti $ \vt -> runGet (getFloat vt) bs
   fromRawBytes ti Nothing = withValidFloat ti $ \_ -> error "Float.fromRawBytes: Null value is not convertible to Float"
   toRawBytes ti f = withValidFloat ti $ \vt -> Just $ runPut $ putFloat vt f
+  fromRawBytesEither = floatEither
 
 instance Data Double where
   fromRawBytes ti (Just bs) = withValidDouble ti $ \vt -> runGet (getFloat vt) bs
   fromRawBytes ti Nothing = withValidDouble ti $ \_ -> error "Double.fromRawBytes: Null value is not convertible to Double"
   toRawBytes ti f = withValidDouble ti $ \vt -> Just $ runPut $ putFloat vt f
+  fromRawBytesEither = floatEither
 
+
+-- | 'fromRawBytesEither' of a floating point type, without catching
+-- exceptions when the value has the width of its type.
+floatEither :: (Data a, Fractional a) => TypeInfo -> RawBytes -> Either String a
+floatEither ti rb@(Just bs) = case (ti, B.length bs) of
+  (TIFlt4, 4) -> ok; (TIFltN4, 4) -> ok; (TIFlt8, 8) -> ok; (TIFltN8, 8) -> ok
+  _ -> catchFromRawBytes ti rb
+  where ok = Right $! runGet (getFloat ti) bs
+floatEither ti rb = catchFromRawBytes ti rb
 
 instance (HasResolution a) => Data (Fixed a) where
   fromRawBytes ti (Just bs) = withValidFixed ti $ \_ ->
-    runGet (getFixed (fromIntegral $ LB.length bs)) bs
+    runGet (getFixed (fromIntegral $ B.length bs)) bs
   fromRawBytes ti Nothing = withValidFixed ti $ \_ -> error "Fixed.fromRawBytes: Null value is not convertible to Fixed"
   toRawBytes ti f = withValidFixed ti $ \vt -> Just $ runPut $ putFixed vt f
     
@@ -1068,29 +1130,44 @@ instance Data UUID where
   toRawBytes ti uuid = withValidUUID ti $ \vt -> Just $ runPut $ putUUID vt uuid
 
 instance Data B.ByteString where
-  fromRawBytes ti (Just bs) = withValidByteString ti $ \_ -> LB.toStrict bs
-  fromRawBytes ti Nothing = withValidByteString ti $ \_ -> error "ByteString.fromRawBytes: Null value is not convertible to ByteString"
-  toRawBytes ti bs = withValidByteString ti $ \_ -> Just $ LB.fromStrict bs
-
-instance Data T.Text where
-  fromRawBytes ti (Just bs) = withValidTextFrom ti $ \vt -> decodeText vt $ LB.toStrict bs
-  fromRawBytes ti Nothing = withValidTextFrom ti $ \_ -> error "Text.fromRawBytes: Null value is not convertible to Text"
-  toRawBytes ti t = withValidText ti $ \_ -> Just $ LB.fromStrict $ T.encodeUtf16LE t
-
-instance Data LB.ByteString where
   fromRawBytes ti (Just bs) = withValidByteString ti $ \_ -> bs
   fromRawBytes ti Nothing = withValidByteString ti $ \_ -> error "ByteString.fromRawBytes: Null value is not convertible to ByteString"
   toRawBytes ti bs = withValidByteString ti $ \_ -> Just bs
+  fromRawBytesEither ti rb@(Just bs) = case ti of
+    TIBigVarBinary{} -> Right bs
+    TIBigBinary{} -> Right bs
+    TIBigVarChar{} -> Right bs
+    TIBigChar{} -> Right bs
+    _ -> catchFromRawBytes ti rb
+  fromRawBytesEither ti rb = catchFromRawBytes ti rb
+
+instance Data T.Text where
+  fromRawBytes ti (Just bs) = withValidTextFrom ti $ \vt -> decodeText vt bs
+  fromRawBytes ti Nothing = withValidTextFrom ti $ \_ -> error "Text.fromRawBytes: Null value is not convertible to Text"
+  toRawBytes ti t = withValidText ti $ \_ -> Just $ T.encodeUtf16LE t
+  fromRawBytesEither ti rb@(Just bs) = case ti of
+    TINVarChar{} -> utf16
+    TINChar{} -> utf16
+    TINText{} -> utf16
+    _ -> catchFromRawBytes ti rb
+    where utf16 | validUtf16LE bs = Right $! T.decodeUtf16LE bs
+                | otherwise = Left "Text.fromRawBytes: invalid UTF-16"
+  fromRawBytesEither ti rb = catchFromRawBytes ti rb
+
+instance Data LB.ByteString where
+  fromRawBytes ti (Just bs) = withValidByteString ti $ \_ -> LB.fromStrict bs
+  fromRawBytes ti Nothing = withValidByteString ti $ \_ -> error "ByteString.fromRawBytes: Null value is not convertible to ByteString"
+  toRawBytes ti bs = withValidByteString ti $ \_ -> Just (LB.toStrict bs)
 
 instance Data LT.Text where
   fromRawBytes ti (Just bs) = withValidTextFrom ti $ \vt -> decodeLazyText vt bs
   fromRawBytes ti Nothing = withValidTextFrom ti $ \_ -> error "Text.fromRawBytes: Null value is not convertible to Text"
-  toRawBytes ti t = withValidText ti $ \_ -> Just $ LT.encodeUtf16LE t
+  toRawBytes ti t = withValidText ti $ \_ -> Just $ LB.toStrict $ LT.encodeUtf16LE t
 
 instance Data String where
   fromRawBytes ti (Just bs) = withValidStringFrom ti $ \vt -> LT.unpack $ decodeLazyText vt bs
   fromRawBytes ti Nothing = withValidStringFrom ti $ \_ -> error "String.fromRawBytes: Null value is not convertible to String"
-  toRawBytes ti s = withValidString ti $ \_ -> Just $ LT.encodeUtf16LE $ LT.pack s
+  toRawBytes ti s = withValidString ti $ \_ -> Just $ T.encodeUtf16LE $ T.pack s
 
 
 
@@ -1146,37 +1223,37 @@ instance Data (Maybe Double) where
 
 instance (HasResolution a) => Data (Maybe (Fixed a)) where
   fromRawBytes ti rb = withValidFixed ti $ \_ ->
-    (\bs -> runGet (getFixed (fromIntegral $ LB.length bs)) bs) <$> rb
+    (\bs -> runGet (getFixed (fromIntegral $ B.length bs)) bs) <$> rb
   toRawBytes ti f = withValidFixed ti $ \vt -> runPut . putFixed vt <$> f
 
 instance Data (Maybe UUID) where
   fromRawBytes ti rb = withValidUUID ti $ \vt -> f vt <$> rb
     where
-      f :: TypeInfo -> LB.ByteString -> UUID
+      f :: TypeInfo -> B.ByteString -> UUID
       f vt bs = case (runGet (getUUID vt)) bs of
                   Nothing -> error "(Maybe UUID).fromRawBytes: UUID.fromBtyteString error"
                   Just (uuid) -> uuid
   toRawBytes ti m = withValidUUID ti $ \vt -> runPut . putUUID vt <$> m
 
 instance Data (Maybe B.ByteString) where
-  fromRawBytes ti rb = withValidByteString ti $ \_ -> LB.toStrict <$> rb
-  toRawBytes ti bs = withValidByteString ti $ \_ -> LB.fromStrict <$> bs
-  
-instance Data (Maybe T.Text) where
-  fromRawBytes ti rb = withValidTextFrom ti $ \vt -> decodeText vt . LB.toStrict <$> rb
-  toRawBytes ti t = withValidText ti $ \_ -> LB.fromStrict . T.encodeUtf16LE <$> t
-
-instance Data (Maybe LB.ByteString) where
   fromRawBytes ti rb = withValidByteString ti $ \_ -> rb
   toRawBytes ti bs = withValidByteString ti $ \_ -> bs
   
+instance Data (Maybe T.Text) where
+  fromRawBytes ti rb = withValidTextFrom ti $ \vt -> decodeText vt <$> rb
+  toRawBytes ti t = withValidText ti $ \_ -> T.encodeUtf16LE <$> t
+
+instance Data (Maybe LB.ByteString) where
+  fromRawBytes ti rb = withValidByteString ti $ \_ -> LB.fromStrict <$> rb
+  toRawBytes ti bs = withValidByteString ti $ \_ -> LB.toStrict <$> bs
+  
 instance Data (Maybe LT.Text) where
   fromRawBytes ti rb = withValidTextFrom ti $ \vt -> decodeLazyText vt <$> rb
-  toRawBytes ti t = withValidText ti $ \_ -> LT.encodeUtf16LE <$> t
+  toRawBytes ti t = withValidText ti $ \_ -> LB.toStrict . LT.encodeUtf16LE <$> t
 
 instance Data (Maybe String) where
   fromRawBytes ti rb = withValidStringFrom ti $ \vt -> LT.unpack . decodeLazyText vt <$> rb
-  toRawBytes ti s = withValidString ti $ \_ -> LT.encodeUtf16LE . LT.pack <$> s
+  toRawBytes ti s = withValidString ti $ \_ -> T.encodeUtf16LE . T.pack <$> s
 
 
 
@@ -1236,17 +1313,18 @@ nullError :: String -> a
 nullError tn = error $ tn <> ".fromRawBytes: Null value is not convertible to " <> tn
 
 -- | A date of its 3 bytes, read directly (no 'Get').
-dayFromBytes :: LB.ByteString -> Day
-dayFromBytes lbs
+dayFromBytes :: B.ByteString -> Day
+dayFromBytes bs
   | B.length bs == 3 = dateOfDays $ fromIntegral (B.unsafeIndex bs 0)
                                  .|. fromIntegral (B.unsafeIndex bs 1) `shiftL` 8
                                  .|. fromIntegral (B.unsafeIndex bs 2) `shiftL` 16
-  | otherwise = runGet getDate lbs
-  where bs = LB.toStrict lbs
+  | otherwise = runGet getDate bs
 
 instance Data Day where
   fromRawBytes ti rb = withValidDay ti $ \_ -> maybe (nullError "Day") dayFromBytes rb
   toRawBytes ti d = withValidDay ti $ \_ -> Just $ runPut $ putDate d
+  fromRawBytesEither TIDate (Just bs) | B.length bs == 3 = Right $! dayFromBytes bs
+  fromRawBytesEither ti rb = catchFromRawBytes ti rb
 
 instance Data (Maybe Day) where
   fromRawBytes ti rb = withValidDay ti $ \_ -> dayFromBytes <$> rb
@@ -1284,14 +1362,14 @@ instance Data (Maybe ZonedTime) where
 -- [\[MS-TDS\] 2.2.5.5.4 SQL_VARIANT Values](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/2435ed85-8a5b-4aa4-b3e5-d1d8b6fb0dc6)
 unwrapVariant :: TypeInfo -> RawBytes -> (TypeInfo, RawBytes)
 unwrapVariant (TIVariant _) Nothing = (TINull, Nothing)
-unwrapVariant (TIVariant _) (Just bs) = Get.runGet f bs
+unwrapVariant (TIVariant _) (Just bs) = Get.runGet f (LB.fromStrict bs)
   where
     f :: Get (TypeInfo, RawBytes)
     f = do
       baseType <- Get.getWord8
       propLen <- Get.getWord8
       props <- Get.getLazyByteString (fromIntegral propLen)
-      value <- Get.getRemainingLazyByteString
+      value <- LB.toStrict <$> Get.getRemainingLazyByteString
       let ti = case baseType of
             0x6a -> Get.runGet (TIDecimalN <$> Get.getWord8 <*> Get.getWord8) props
             0x6c -> Get.runGet (TINumericN <$> Get.getWord8 <*> Get.getWord8) props

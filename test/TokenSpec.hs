@@ -124,7 +124,7 @@ spec = do
     it "reads an output parameter" $
       ([0xac] <> le16 (1 :: Int) <> bVarChar "@out" <> [0x01] <> le16 (0 :: Int) <> le16 (0x0009 :: Int)
        <> [0x26, 4, 4] <> le32 (1234 :: Int) <> doneFinal)
-        `shouldDecodeTo` [TSReturnValue (ReturnValue 1 "@out" 1 0 9 TIIntN4 (Just (LB.pack (le32 (1234 :: Int))))), TSDone (Done 0 0 0)]
+        `shouldDecodeTo` [TSReturnValue (ReturnValue 1 "@out" 1 0 9 TIIntN4 (Just (B.pack (le32 (1234 :: Int))))), TSDone (Done 0 0 0)]
     it "reads a NULL output parameter" $
       ([0xac] <> le16 (0 :: Int) <> bVarChar "@s" <> [0x01] <> le16 (0 :: Int) <> le16 (0 :: Int)
        <> [0xe7] <> le16 (100 :: Int) <> [0x09, 0x04, 0xd0, 0x00, 0x34] <> [0xff, 0xff] <> doneFinal)
@@ -154,7 +154,7 @@ spec = do
       mapM_ (\ti -> do
                let ptr = B.replicate 16 0xab
                    value = "abcd"
-               colMetaData ti <> [0xd1, 16] <> B.unpack ptr <> [1, 0, 0, 0, 0, 0, 0, 0] <> le32 (4 :: Int) <> LB.unpack value
+               colMetaData ti <> [0xd1, 16] <> B.unpack ptr <> [1, 0, 0, 0, 0, 0, 0, 0] <> le32 (4 :: Int) <> B.unpack value
                  <> [0xd1, 0] <> doneFinal
                  `shouldDecodeTo` [ TSColMetaData (Just (ColMetaData [MetaColumnData 0 9 ti (Just "dbo.t") "c"]))
                                   , TSRow [RCDLarge (Just ptr) (Just 1) (Just value)]
@@ -168,13 +168,13 @@ spec = do
        <> [0xd1] <> le32 (2 :: Int) <> [0xff, 0xff]
        <> [0xfd] <> le16 (0x10 :: Int) <> le16 (0xc1 :: Int) <> le32 (2 :: Int))
         `shouldDecodeTo` [ TSColMetaData (Just (ColMetaData [MetaColumnData 0 0 TIInt4 Nothing "id", MetaColumnData 0 1 (TINVarChar 20 col) Nothing "name"]))
-                         , TSRow [RCDOrdinal (Just (LB.pack (le32 (1 :: Int)))), RCDOrdinal (Just (LB.pack (utf16 "a")))]
-                         , TSRow [RCDOrdinal (Just (LB.pack (le32 (2 :: Int)))), RCDOrdinal Nothing]
+                         , TSRow [RCDOrdinal (Just (B.pack (le32 (1 :: Int)))), RCDOrdinal (Just (B.pack (utf16 "a")))]
+                         , TSRow [RCDOrdinal (Just (B.pack (le32 (2 :: Int)))), RCDOrdinal Nothing]
                          , TSDone (Done 0x10 0xc1 2) ]
     it "uses the latest COLMETADATA for the rows" $
       (colMetaData TIInt4 <> [0xd1] <> le32 (1 :: Int) <> colMetaData TIInt2 <> [0xd1] <> le16 (2 :: Int) <> doneFinal)
-        `shouldDecodeTo` [ TSColMetaData (Just (ColMetaData [MetaColumnData 0 9 TIInt4 Nothing "c"])), TSRow [RCDOrdinal (Just (LB.pack (le32 (1 :: Int))))]
-                         , TSColMetaData (Just (ColMetaData [MetaColumnData 0 9 TIInt2 Nothing "c"])), TSRow [RCDOrdinal (Just (LB.pack (le16 (2 :: Int))))]
+        `shouldDecodeTo` [ TSColMetaData (Just (ColMetaData [MetaColumnData 0 9 TIInt4 Nothing "c"])), TSRow [RCDOrdinal (Just (B.pack (le32 (1 :: Int))))]
+                         , TSColMetaData (Just (ColMetaData [MetaColumnData 0 9 TIInt2 Nothing "c"])), TSRow [RCDOrdinal (Just (B.pack (le16 (2 :: Int))))]
                          , TSDone (Done 0 0 0) ]
     it "reads COLMETADATA without columns (0xffff)" $
       ([0x81, 0xff, 0xff] <> doneFinal) `shouldDecodeTo` [TSColMetaData Nothing, TSDone (Done 0 0 0)]
@@ -208,7 +208,7 @@ spec = do
   describe "RPC request" $ do
     it "encodes a request by procedure ID with parameters" $
       LB.unpack (runPut (putClientMessage 4096 (CMRpcRequest (RpcRequest
-        [RpcReqBatchProcId 10 0 [ RpcReqBatchParam "@p" 0 TIIntN4 (Just (LB.pack (le32 (1 :: Int))))
+        [RpcReqBatchProcId 10 0 [ RpcReqBatchParam "@p" 0 TIIntN4 (Just (B.pack (le32 (1 :: Int))))
                                 , RpcReqBatchParam "" 1 (TINVarChar 8 col) Nothing ]]))))
         `shouldBe` packet' 0x03 ([0xff, 0xff, 10, 0, 0, 0]
                                  <> bVarChar "@p" <> [0, 0x26, 4, 4] <> le32 (1 :: Int)
