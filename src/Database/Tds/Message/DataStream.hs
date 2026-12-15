@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# OPTIONS_HADDOCK hide #-}
 {-# LANGUAGE FlexibleInstances #-}
 -- Stream Types:    https://msdn.microsoft.com/en-us/library/dd303435.aspx
@@ -51,6 +52,8 @@ import Database.Tds.Primitives.Collation
 import Database.Tds.Primitives.CodePage (collationCodePage, decodeCodePage)
 
 import Data.Maybe (fromJust)
+import Control.Exception (SomeException, ErrorCall(..), try, evaluate, fromException)
+import System.IO.Unsafe (unsafeDupablePerformIO)
 
 
 
@@ -982,6 +985,59 @@ class Data a where
   fromRawBytes :: TypeInfo -> RawBytes -> a
   toRawBytes :: TypeInfo -> a -> RawBytes
 
+  -- | 'fromRawBytes' that returns the reason instead of throwing it, when
+  -- the value is not convertible (a type that does not match, NULL, a
+  -- value out of the range of the type ...).
+  fromRawBytesEither :: TypeInfo -> RawBytes -> Either String a
+  fromRawBytesEither = catchFromRawBytes
+
+-- | 'fromRawBytes' with its exceptions caught: the default of
+-- 'fromRawBytesEither'.
+catchFromRawBytes :: Data a => TypeInfo -> RawBytes -> Either String a
+catchFromRawBytes ti rb = unsafeDupablePerformIO $ do
+  r <- try (evaluate (fromRawBytes ti rb))
+  return $ case r of
+    Right x -> Right x
+    Left (e :: SomeException) -> Left $ case fromException e of
+      Just (ErrorCallWithLocation m _) -> m
+      Nothing -> show e
+{-# NOINLINE catchFromRawBytes #-}
+
+-- | Whether a type is one of the integer types (also @bit@).
+isIntegralType :: TypeInfo -> Bool
+isIntegralType ti = case ti of
+  TIBit -> True; TIInt1 -> True; TIInt2 -> True; TIInt4 -> True; TIInt8 -> True
+  TIBitN -> True; TIIntN1 -> True; TIIntN2 -> True; TIIntN4 -> True; TIIntN8 -> True
+  _ -> False
+
+-- | The width of an integer type, 0 for the others.
+integralWidth :: TypeInfo -> Int
+integralWidth t = case t of
+  TIBit -> 1; TIInt1 -> 1; TIInt2 -> 2; TIInt4 -> 4; TIInt8 -> 8
+  TIBitN -> 1; TIIntN1 -> 1; TIIntN2 -> 2; TIIntN4 -> 4; TIIntN8 -> 8
+  _ -> 0
+
+-- | 'fromRawBytesEither' of an integer type, without catching exceptions
+-- when the value has the width of its type.
+integralEither :: (Data a, Integral a) => TypeInfo -> RawBytes -> Either String a
+integralEither ti rb@(Just bs)
+  | w /= 0 && B.length bs == w = Right $! integralFromBytes ti bs
+  where w = integralWidth ti
+integralEither ti rb = catchFromRawBytes ti rb
+
+-- | Whether UTF-16LE bytes are valid (even length, surrogates in pairs), so
+-- that 'T.decodeUtf16LE' does not throw.
+validUtf16LE :: B.ByteString -> Bool
+validUtf16LE bs = even n && go 0
+  where
+    n = B.length bs
+    hi i = B.unsafeIndex bs (i + 1)
+    go !i | i >= n = True
+          | h < 0xd8 || h > 0xdf = go (i + 2)
+          | h <= 0xdb = i + 3 < n && (let l = hi (i + 2) in l >= 0xdc && l <= 0xdf) && go (i + 4)
+          | otherwise = False
+      where h = hi i
+
 
 instance Data Null where
   fromRawBytes ti rb = withValidNull ti $ \_ -> f rb
@@ -994,6 +1050,7 @@ instance Data Bool where
   fromRawBytes ti (Just bs) = withValidBool ti $ \vt -> runGetBool vt bs
   fromRawBytes ti Nothing = withValidBool ti $ \_ -> error "Bool.fromRawBytes: Null value is not convertible to Bool"
   toRawBytes ti b = withValidBool ti $ \vt -> Just $ runPutBool vt b
+  fromRawBytesEither ti rb = (/= (0 :: Int)) <$> integralEither ti rb
 
 -- | An integer of its bytes, read directly (no 'Get') when the length is the
 -- one of the type: rows hold many of them.
@@ -1019,11 +1076,13 @@ instance Data Int where
   fromRawBytes ti (Just bs) = withValidInt ti $ \vt -> integralFromBytes vt bs
   fromRawBytes ti Nothing = withValidInt ti $ \_ -> error "Int.fromRawBytes: Null value is not convertible to Int"
   toRawBytes ti i = withValidInt ti $ \vt -> Just $ runPut $ putIntegral vt i
+  fromRawBytesEither = integralEither
 
 instance Data Integer where
   fromRawBytes ti (Just bs) = withValidInteger ti $ \vt -> integralFromBytes vt bs
   fromRawBytes ti Nothing = withValidInteger ti $ \_ -> error "Integer.fromRawBytes: Null value is not convertible to Integer"
   toRawBytes ti i = withValidInteger ti $ \vt -> Just $ runPut $ putIntegral vt i
+  fromRawBytesEither = integralEither
 
 instance Data Money where
   fromRawBytes ti (Just bs) = withValidMoney ti $ \vt -> runGet (getMoney vt) bs
@@ -1039,12 +1098,23 @@ instance Data Float where
   fromRawBytes ti (Just bs) = withValidFloat ti $ \vt -> runGet (getFloat vt) bs
   fromRawBytes ti Nothing = withValidFloat ti $ \_ -> error "Float.fromRawBytes: Null value is not convertible to Float"
   toRawBytes ti f = withValidFloat ti $ \vt -> Just $ runPut $ putFloat vt f
+  fromRawBytesEither = floatEither
 
 instance Data Double where
   fromRawBytes ti (Just bs) = withValidDouble ti $ \vt -> runGet (getFloat vt) bs
   fromRawBytes ti Nothing = withValidDouble ti $ \_ -> error "Double.fromRawBytes: Null value is not convertible to Double"
   toRawBytes ti f = withValidDouble ti $ \vt -> Just $ runPut $ putFloat vt f
+  fromRawBytesEither = floatEither
 
+
+-- | 'fromRawBytesEither' of a floating point type, without catching
+-- exceptions when the value has the width of its type.
+floatEither :: (Data a, Fractional a) => TypeInfo -> RawBytes -> Either String a
+floatEither ti rb@(Just bs) = case (ti, B.length bs) of
+  (TIFlt4, 4) -> ok; (TIFltN4, 4) -> ok; (TIFlt8, 8) -> ok; (TIFltN8, 8) -> ok
+  _ -> catchFromRawBytes ti rb
+  where ok = Right $! runGet (getFloat ti) bs
+floatEither ti rb = catchFromRawBytes ti rb
 
 instance (HasResolution a) => Data (Fixed a) where
   fromRawBytes ti (Just bs) = withValidFixed ti $ \_ ->
@@ -1063,11 +1133,26 @@ instance Data B.ByteString where
   fromRawBytes ti (Just bs) = withValidByteString ti $ \_ -> bs
   fromRawBytes ti Nothing = withValidByteString ti $ \_ -> error "ByteString.fromRawBytes: Null value is not convertible to ByteString"
   toRawBytes ti bs = withValidByteString ti $ \_ -> Just bs
+  fromRawBytesEither ti rb@(Just bs) = case ti of
+    TIBigVarBinary{} -> Right bs
+    TIBigBinary{} -> Right bs
+    TIBigVarChar{} -> Right bs
+    TIBigChar{} -> Right bs
+    _ -> catchFromRawBytes ti rb
+  fromRawBytesEither ti rb = catchFromRawBytes ti rb
 
 instance Data T.Text where
   fromRawBytes ti (Just bs) = withValidTextFrom ti $ \vt -> decodeText vt bs
   fromRawBytes ti Nothing = withValidTextFrom ti $ \_ -> error "Text.fromRawBytes: Null value is not convertible to Text"
   toRawBytes ti t = withValidText ti $ \_ -> Just $ T.encodeUtf16LE t
+  fromRawBytesEither ti rb@(Just bs) = case ti of
+    TINVarChar{} -> utf16
+    TINChar{} -> utf16
+    TINText{} -> utf16
+    _ -> catchFromRawBytes ti rb
+    where utf16 | validUtf16LE bs = Right $! T.decodeUtf16LE bs
+                | otherwise = Left "Text.fromRawBytes: invalid UTF-16"
+  fromRawBytesEither ti rb = catchFromRawBytes ti rb
 
 instance Data LB.ByteString where
   fromRawBytes ti (Just bs) = withValidByteString ti $ \_ -> LB.fromStrict bs
@@ -1238,6 +1323,8 @@ dayFromBytes bs
 instance Data Day where
   fromRawBytes ti rb = withValidDay ti $ \_ -> maybe (nullError "Day") dayFromBytes rb
   toRawBytes ti d = withValidDay ti $ \_ -> Just $ runPut $ putDate d
+  fromRawBytesEither TIDate (Just bs) | B.length bs == 3 = Right $! dayFromBytes bs
+  fromRawBytesEither ti rb = catchFromRawBytes ti rb
 
 instance Data (Maybe Day) where
   fromRawBytes ti rb = withValidDay ti $ \_ -> dayFromBytes <$> rb
