@@ -90,7 +90,7 @@ timeLength s | s <= 2 = 3
 
 -- | sql_variant value: base type, properties, value
 sqlVariant :: [Word8] -> [Word8] -> [Word8] -> RawBytes
-sqlVariant base props value = Just (LB.pack (base <> [fromIntegral (length props)] <> props <> value))
+sqlVariant base props value = Just (B.pack (base <> [fromIntegral (length props)] <> props <> value))
 
 
 spec :: Spec
@@ -116,7 +116,7 @@ spec = do
     let nvmax = TINVarChar 0xffff col
     it "round-trips any value" $
       property $ \(m :: Maybe [Word8]) -> do
-        let rb = LB.pack <$> m
+        let rb = B.pack <$> m
         runGet (getRawBytes nvmax) (encodeRaw nvmax rb) `shouldBe` rb
     it "encodes the total length, the chunks and the terminator" $ do
       LB.unpack (encodeRaw nvmax (Just "ab")) `shouldBe` le64 (2 :: Int) <> le32 (2 :: Int) <> [0x61, 0x62] <> le32 (0 :: Int)
@@ -125,16 +125,16 @@ spec = do
     it "reads several chunks and an unknown total length" $
       runGet (getRawBytes (TIBigVarBinary 0xffff))
         (LB.pack ([0xfe] <> replicate 7 0xff <> le32 (1 :: Int) <> [1] <> le32 (2 :: Int) <> [2, 3] <> le32 (0 :: Int)))
-        `shouldBe` Just (LB.pack [1, 2, 3])
+        `shouldBe` Just (B.pack [1, 2, 3])
     it "converts to Text, ByteString and String" $ do
-      (fromRawBytes nvmax (Just (LB.pack (utf16 "あ"))) :: T.Text) `shouldBe` "あ"
+      (fromRawBytes nvmax (Just (B.pack (utf16 "あ"))) :: T.Text) `shouldBe` "あ"
       (fromRawBytes (TIBigVarBinary 0xffff) (Just "x") :: B.ByteString) `shouldBe` "x"
-      (fromRawBytes (TIXml Nothing) (Just (LB.pack (utf16 "<a/>"))) :: String) `shouldBe` "<a/>"
+      (fromRawBytes (TIXml Nothing) (Just (B.pack (utf16 "<a/>"))) :: String) `shouldBe` "<a/>"
 
   describe "sql_variant values" $ do
     it "reads the length (4 bytes, 0 is NULL)" $ do
       runGet (getRawBytes (TIVariant 8016)) (LB.pack (le32 (0 :: Int))) `shouldBe` Nothing
-      runGet (getRawBytes (TIVariant 8016)) (LB.pack (le32 (3 :: Int) <> [0x30, 0, 7])) `shouldBe` Just (LB.pack [0x30, 0, 7])
+      runGet (getRawBytes (TIVariant 8016)) (LB.pack (le32 (3 :: Int) <> [0x30, 0, 7])) `shouldBe` Just (B.pack [0x30, 0, 7])
     it "unwraps NULL" $ show (unwrapVariant (TIVariant 8016) Nothing) `shouldBe` show (TINull, Nothing :: RawBytes)
     it "unwraps fixed length types" $ do
       let (ti, rb) = unwrapVariant (TIVariant 8016) (sqlVariant [0x7f] [] (le64 (-3 :: Int)))
@@ -172,21 +172,21 @@ spec = do
 
   describe "date and time (TDS 7.3)" $ do
     it "encodes date as 3 bytes of days since 0001-01-01" $ do
-      toRawBytes TIDate (fromGregorian 1 1 1) `shouldBe` Just (LB.pack [0, 0, 0])
-      toRawBytes TIDate (fromGregorian 1 1 2) `shouldBe` Just (LB.pack [1, 0, 0])
+      toRawBytes TIDate (fromGregorian 1 1 1) `shouldBe` Just (B.pack [0, 0, 0])
+      toRawBytes TIDate (fromGregorian 1 1 2) `shouldBe` Just (B.pack [1, 0, 0])
     it "round-trips date from 0001 to 9999" $
       forAll genDay $ \d -> roundTrip TIDate d `shouldBe` d
     it "uses 3, 4 or 5 bytes for time by the scale" $
-      mapM_ (\s -> fmap LB.length (toRawBytes (TITime s) (TimeOfDay 1 2 3)) `shouldBe` Just (fromIntegral (timeLength s))) [0 .. 7]
+      mapM_ (\s -> fmap B.length (toRawBytes (TITime s) (TimeOfDay 1 2 3)) `shouldBe` Just (fromIntegral (timeLength s))) [0 .. 7]
     it "round-trips time, truncated to the scale" $
       forAll (choose (0, 7)) $ \s -> forAll genTimeOfDay $ \t ->
         roundTrip (TITime s) t `shouldBe` truncateTo s t
     it "encodes time(7) in units of 100 ns" $
-      toRawBytes (TITime 7) (TimeOfDay 0 0 0.0000001) `shouldBe` Just (LB.pack [1, 0, 0, 0, 0])
+      toRawBytes (TITime 7) (TimeOfDay 0 0 0.0000001) `shouldBe` Just (B.pack [1, 0, 0, 0, 0])
     it "round-trips datetime2 at every scale" $
       forAll (choose (0, 7)) $ \s -> forAll genDay $ \d -> forAll genTimeOfDay $ \t -> do
         let lt = LocalTime d t
-        fmap LB.length (toRawBytes (TIDateTime2 s) lt) `shouldBe` Just (fromIntegral (timeLength s + 3))
+        fmap B.length (toRawBytes (TIDateTime2 s) lt) `shouldBe` Just (fromIntegral (timeLength s + 3))
         roundTrip (TIDateTime2 s) lt `shouldBe` LocalTime d (truncateTo s t)
     it "round-trips datetimeoffset with negative and positive offsets" $
       forAll (choose (-840, 840)) $ \off -> forAll genTimeOfDay $ \t -> do
@@ -194,7 +194,7 @@ spec = do
             zt' = roundTrip (TIDateTimeOffset 7) zt
         (zonedTimeToUTC zt', timeZoneMinutes (zonedTimeZone zt')) `shouldBe` (zonedTimeToUTC zt, off)
     it "reads datetime and datetime2 as LocalTime and datetimeoffset as UTCTime" $ do
-      (fromRawBytes TIDateTime8 (Just (LB.replicate 8 0)) :: LocalTime) `shouldBe` LocalTime (fromGregorian 1900 1 1) midnight
+      (fromRawBytes TIDateTime8 (Just (B.replicate 8 0)) :: LocalTime) `shouldBe` LocalTime (fromGregorian 1900 1 1) midnight
       let zt = ZonedTime (LocalTime (fromGregorian 2024 1 1) (TimeOfDay 9 0 0)) (hoursToTimeZone 9)
       (fromRawBytes (TIDateTimeOffset 0) (toRawBytes (TIDateTimeOffset 0) zt) :: UTCTime) `shouldBe` UTCTime (fromGregorian 2024 1 1) 0
     it "converts NULL to Nothing" $ do
@@ -218,7 +218,7 @@ spec = do
         `shouldDecodeTo` [TSError (Info 50000 1 16 "boom" "srv" "" 70000), doneT]
     it "reads RETURNVALUE and COLMETADATA with a 4 byte user type" $ do
       ([0xac] <> le16 (1 :: Int) <> bVarChar "@o" <> [1] <> le32 (0x12345 :: Int) <> le16 (0 :: Int) <> [0x26, 4, 4] <> le32 (9 :: Int) <> done74)
-        `shouldDecodeTo` [TSReturnValue (ReturnValue 1 "@o" 1 0x12345 0 TIIntN4 (Just (LB.pack (le32 (9 :: Int))))), doneT]
+        `shouldDecodeTo` [TSReturnValue (ReturnValue 1 "@o" 1 0x12345 0 TIIntN4 (Just (B.pack (le32 (9 :: Int))))), doneT]
       ([0x81] <> le16 (1 :: Int) <> le32 (0x12345 :: Int) <> le16 (1 :: Int) <> [0x38] <> bVarChar "c" <> done74)
         `shouldDecodeTo` [TSColMetaData (Just (ColMetaData [MetaColumnData 0x12345 1 TIInt4 Nothing "c"])), doneT]
     it "reads the multi-part table name of a text column" $
@@ -233,7 +233,7 @@ spec = do
           row = [0xd2, 0x01, 0x01] <> concat [ [4] <> le32 i | i <- [1 .. 7 :: Int] ]
       case decodeV tdsVersion74 (meta <> row <> done74) of
         Right [_, TSRow cols, _] -> map show cols `shouldBe`
-          map show ([RCDOrdinal Nothing] <> [ RCDOrdinal (Just (LB.pack (le32 i))) | i <- [1 .. 7 :: Int] ] <> [RCDLarge Nothing Nothing Nothing])
+          map show ([RCDOrdinal Nothing] <> [ RCDOrdinal (Just (B.pack (le32 i))) | i <- [1 .. 7 :: Int] ] <> [RCDLarge Nothing Nothing Nothing])
         other -> expectationFailure (show other)
     it "fails on NBCROW without COLMETADATA" $
       decodeV tdsVersion74 ([0xd2, 0] <> done74) `shouldSatisfy` either (const True) (const False)
@@ -285,7 +285,7 @@ spec = do
           Right (rest2, _, (t2, s2)) = runGetOrFail (getTokenStream s1) rest1
           Right (rest3, _, (t3, _)) = runGetOrFail (getTokenStream s2) rest2
       map show [t1, t2, t3] `shouldBe` map show [ TSColMetaData (Just (ColMetaData [MetaColumnData 0 0 TIInt4 Nothing "c"]))
-                                                , TSRow [RCDOrdinal (Just (LB.pack (le32 (5 :: Int))))], doneT ]
+                                                , TSRow [RCDOrdinal (Just (B.pack (le32 (5 :: Int))))], doneT ]
       rest3 `shouldBe` ""
 
   describe "client messages (TDS 7.2+)" $ do
