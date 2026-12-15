@@ -461,7 +461,7 @@ putBulkLoad ver (BulkLoad cols rows) = do
     -- PLP values with an unknown total length (as SqlClient sends them)
     putValue ti (Just bs) | isPLP ti = do
       Put.putWord64le 0xfffffffffffffffe
-      mapM_ (\c -> Put.putWord32le (fromIntegral (B.length c)) >> Put.putByteString c) $ filter (not . B.null) $ LB.toChunks bs
+      mapM_ (\c -> Put.putWord32le (fromIntegral (B.length c)) >> Put.putByteString c) $ filter (not . B.null) [bs]
       Put.putWord32le 0
     -- text / ntext / image: a text pointer and a timestamp (any value:
     -- 0xff as SqlClient sends), then the length and the data; NULL is an
@@ -471,8 +471,8 @@ putBulkLoad ver (BulkLoad cols rows) = do
       Just bs -> do
         Put.putWord8 16
         Put.putByteString (B.replicate 24 0xff) -- text pointer (16), timestamp (8)
-        Put.putWord32le (fromIntegral (LB.length bs))
-        Put.putLazyByteString bs
+        Put.putWord32le (fromIntegral (B.length bs))
+        Put.putByteString bs
     putValue ti v = putRawBytes ti v
     isLob ti = case ti of
       TIText _ _ -> True
