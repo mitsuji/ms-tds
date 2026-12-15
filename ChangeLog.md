@@ -1,5 +1,42 @@
 # Changelog for ms-tds
 
+## 0.6.0.0
+
+Faster conversion of rows. This version changes the API (see "Migration").
+
+- `RawBytes` is `Maybe Data.ByteString.ByteString` (strict) instead of
+  `Maybe Data.ByteString.Lazy.ByteString`. A value is a slice of the
+  received packet, not a copy. PLP values (the `(max)` types) are joined
+  into one strict `ByteString`.
+- `Data` has a new method, `fromRawBytesEither :: TypeInfo -> RawBytes ->
+  Either String a`: `fromRawBytes` that returns the reason instead of
+  throwing it when the value is not convertible (a type that does not
+  match, NULL into a type that is not `Maybe`, a value of a wrong length,
+  invalid UTF-16 ...). `Int`, `Integer`, `Bool`, `Double`, `Float`,
+  `Text`, strict `ByteString` and `Day` convert without catching an
+  exception; the other types catch the exception of `fromRawBytes` (the
+  default of the method), as before.
+- `Text` of `nvarchar` / `nchar` / `ntext`: invalid UTF-16 (an odd length,
+  a surrogate without its pair) is reported as "invalid UTF-16".
+- The readers of the columns of a ROW / NBCROW are made once for each
+  COLMETADATA, instead of looking at the type of each column for every row.
+
+Reading 300,024 rows of 6 columns with mssql-simple 0.8 went from about
+340 ms to about 210 ms (with mssql-simple 0.7.6.1 and ms-tds 0.5.3.0 on the
+same machine; see the benchmarks of mssql-simple).
+
+### Migration
+
+- Code that builds or reads `RawBytes` (a `Data` instance of your own,
+  `RowColumnData`, `ReturnValue`, `BulkLoad` rows ...): use
+  `Data.ByteString` instead of `Data.ByteString.Lazy` (`LB.toStrict` /
+  `LB.fromStrict` where a lazy `ByteString` is still wanted).
+- A `Data` instance of your own needs no change for `fromRawBytesEither`
+  (its default catches the exceptions of `fromRawBytes`). Define it to
+  convert without exceptions.
+- `fromRawBytes` of lazy `ByteString` and lazy `Text` (`Data` instances of
+  `Data.ByteString.Lazy.ByteString` and `Data.Text.Lazy.Text`) still exist.
+
 ## 0.5.3.0
 
 Faster decoding of rows. The API is unchanged except for the addition below.
