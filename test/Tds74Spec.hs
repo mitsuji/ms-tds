@@ -45,6 +45,15 @@ infix 1 `shouldDecodeTo`
 shouldDecodeTo :: [Word8] -> [TokenStream] -> Expectation
 shouldDecodeTo bs ts = fmap (map show) (decodeV tdsVersion74 bs) `shouldBe` Right (map show ts)
 
+-- | Read the tokens one at a time with 'getTokenStream' (TDS 7.4).
+oneByOne :: [Word8] -> [TokenStream]
+oneByOne = go (tokenParserState tdsVersion74) . LB.pack
+  where
+    go s bs | LB.null bs = []
+            | otherwise = case runGetOrFail (getTokenStream s) bs of
+                Right (rest, _, (t, s')) -> t : go s' rest
+                Left (_, _, e) -> error e
+
 done74 :: [Word8]
 done74 = [0xfd, 0, 0, 0, 0] <> le64 (0 :: Int)
 
@@ -287,6 +296,38 @@ spec = do
       map show [t1, t2, t3] `shouldBe` map show [ TSColMetaData (Just (ColMetaData [MetaColumnData 0 0 TIInt4 Nothing "c"]))
                                                 , TSRow [RCDOrdinal (Just (B.pack (le32 (5 :: Int))))], doneT ]
       rest3 `shouldBe` ""
+    it "reads the rows of each result set with its own columns, one token at a time" $ do
+      let ints = [0x81] <> le16 (1 :: Int) <> le32 (0 :: Int) <> le16 (0 :: Int) <> [0x38] <> bVarChar "i"
+          nvar = [0x81] <> le16 (2 :: Int)
+                 <> le32 (0 :: Int) <> le16 (1 :: Int) <> [0xe7, 20, 0, 0x09, 0x04, 0xd0, 0x00, 0x34] <> bVarChar "s"
+                 <> le32 (0 :: Int) <> le16 (1 :: Int) <> [0x26, 8] <> bVarChar "b"
+          tokens = ints <> [0xd1] <> le32 (5 :: Int) <> [0xfd, 1, 0, 0, 0] <> le64 (1 :: Int)
+                   <> nvar <> [0xd1] <> le16 (4 :: Int) <> utf16 "ab" <> [8] <> le64 (9 :: Int)
+                   <> [0xd2, 0x01] <> [8] <> le64 (7 :: Int)               -- NBCROW: the first column NULL
+                   <> [0xd2, 0x02] <> le16 (2 :: Int) <> utf16 "c"          -- NBCROW: the second column NULL
+                   <> ints <> [0xd1] <> le32 (6 :: Int) <> done74
+      map show (oneByOne tokens) `shouldBe` map show
+        [ TSColMetaData (Just (ColMetaData [MetaColumnData 0 0 TIInt4 Nothing "i"]))
+        , TSRow [RCDOrdinal (Just (B.pack (le32 (5 :: Int))))]
+        , TSDone (Done 1 0 1)
+        , TSColMetaData (Just (ColMetaData [MetaColumnData 0 1 (TINVarChar 20 col) Nothing "s", MetaColumnData 0 1 TIIntN8 Nothing "b"]))
+        , TSRow [RCDOrdinal (Just (B.pack (utf16 "ab"))), RCDOrdinal (Just (B.pack (le64 (9 :: Int))))]
+        , TSRow [RCDOrdinal Nothing, RCDOrdinal (Just (B.pack (le64 (7 :: Int))))]
+        , TSRow [RCDOrdinal (Just (B.pack (utf16 "c"))), RCDOrdinal Nothing]
+        , TSColMetaData (Just (ColMetaData [MetaColumnData 0 0 TIInt4 Nothing "i"]))
+        , TSRow [RCDOrdinal (Just (B.pack (le32 (6 :: Int))))]
+        , doneT ]
+    it "keeps the columns over LOGINACK and COLMETADATA without columns" $ do
+      let ints = [0x81] <> le16 (1 :: Int) <> le32 (0 :: Int) <> le16 (0 :: Int) <> [0x38] <> bVarChar "i"
+          loginAck = withLength 0xad ([1, 0x74, 0, 0, 4] <> bVarChar "Microsoft SQL Server\0\0" <> [16, 0, 0, 0])
+          tokens = ints <> loginAck <> [0xd1] <> le32 (5 :: Int) <> [0x81, 0xff, 0xff] <> [0xd1] <> le32 (6 :: Int) <> done74
+      map show (drop 2 (oneByOne tokens)) `shouldBe` map show
+        [ TSRow [RCDOrdinal (Just (B.pack (le32 (5 :: Int))))], TSColMetaData Nothing
+        , TSRow [RCDOrdinal (Just (B.pack (le32 (6 :: Int))))], doneT ]
+    it "reads a value as a slice of the input (strict bytes)" $
+      case runGetOrFail (getRawBytes (TIBigVarBinary 8000)) (LB.fromChunks [B.pack [3, 0, 1], B.pack [2, 3, 4]]) of
+        Right (rest, _, rb) -> (rb, rest) `shouldBe` (Just (B.pack [1, 2, 3]), LB.pack [4])
+        Left (_, _, e) -> expectationFailure e
 
   describe "client messages (TDS 7.2+)" $ do
     it "separates RPC batches with 0xff and puts ALL_HEADERS first" $ do

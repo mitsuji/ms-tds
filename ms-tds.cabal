@@ -88,6 +88,7 @@ test-suite ms-tds-test
   other-modules:    PrimitivesSpec
                     DataStreamSpec
                     CodePageSpec
+                    ConvertSpec
                     ClientSpec
                     TokenSpec
                     Tds74Spec
