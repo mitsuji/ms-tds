@@ -21,9 +21,9 @@ Faster conversion of rows. This version changes the API (see "Migration").
 - The readers of the columns of a ROW / NBCROW are made once for each
   COLMETADATA, instead of looking at the type of each column for every row.
 
-Reading 300,024 rows of 6 columns with mssql-simple 0.8 went from about
-340 ms to about 210 ms (with mssql-simple 0.7.6.1 and ms-tds 0.5.3.0 on the
-same machine; see the benchmarks of mssql-simple).
+Reading 300,024 rows of 6 columns with mssql-simple 0.8 and one thread went
+from 314 ms (mssql-simple 0.7.6.1, ms-tds 0.5.3.0) to 253 ms (see the
+benchmarks of mssql-simple).
 
 ### Migration
 
